@@ -159,26 +159,33 @@ def domain_age_days(domain, fetch=None, now=None):
     return None
 
 
-def analyze_domain(sender, headers, cache=None, now=None, resolver=None, fetch=None):
-    """Build one bounded domain signal. Always returns a dict, never raises."""
+def analyze_domain(sender, headers, cache=None, now=None, resolver=None,
+                   fetch=None, network=True):
+    """Build one bounded domain signal. Always returns a dict, never raises.
+
+    Header checks are cheap. MX and RDAP are network calls, so callers can set
+    network=False for a fast scan; missing values stay neutral.
+    """
     reference = now or datetime.now(_UTC)
     domain = extract_sender_domain(sender)
     auth = check_auth_results(headers)
     received_ips = extract_received_ips(headers)
-    mx = check_mx(domain, resolver=resolver) if domain else None
+    mx = check_mx(domain, resolver=resolver) if (domain and network) else None
 
     age_days = None
-    if domain and cache is not None:
+    if domain and network and cache is not None:
         entry = cache.get(domain)
         if entry and (reference - entry['ts']).total_seconds() < CACHE_TTL_SECONDS:
             age_days = entry['age_days']
-    if age_days is None and domain:
+    if age_days is None and domain and network:
         age_days = domain_age_days(domain, fetch=fetch, now=reference)
         if cache is not None:
             cache[domain] = {'age_days': age_days, 'ts': reference}
 
     boost = 0
     reasons = []
+    if not network:
+        reasons.append('Network domain checks disabled; header evidence only')
     if age_days is not None and age_days < YOUNG_DOMAIN_DAYS:
         boost += 6
         reasons.append('Domain is only %d days old (young domain)' % age_days)

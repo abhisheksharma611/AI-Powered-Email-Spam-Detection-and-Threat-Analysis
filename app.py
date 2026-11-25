@@ -798,6 +798,10 @@ def _prepare_email_data(emails):
     """
     texts, metadata = [], []
     domain_cache = {}
+    # DNS/RDAP per email was adding ~40s to a 70-email scan. Header checks are
+    # free, so they always run; network checks are opt-in via SCAN_DOMAIN_INTEL.
+    domain_network = os.environ.get('SCAN_DOMAIN_INTEL', '').strip().lower() in (
+        '1', 'true', 'yes')
     for i, em in enumerate(emails):
         full_body = em.get('body', '') or em.get('snippet', '')
         subject = em.get('subject', '') or ''
@@ -811,7 +815,7 @@ def _prepare_email_data(emails):
         # missing DNS answer or unreadable file cannot change a verdict here.
         headers = em.get('headers') or []
         domain_signal = analyze_domain(em.get('sender'), headers,
-                                       cache=domain_cache)
+                                       cache=domain_cache, network=domain_network)
         attachment_refs = em.get('attachments') or []
         attachment_findings = (analyze_attachments(attachment_refs)
                                if attachment_refs else

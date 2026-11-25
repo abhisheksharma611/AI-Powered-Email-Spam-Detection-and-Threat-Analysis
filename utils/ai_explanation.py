@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 # ── Local Ollama (active — gemma2:2b only) ─────────────────────────────
 OLLAMA_BASE_URL = os.environ.get('OLLAMA_BASE_URL', 'http://localhost:11434').rstrip('/')
 OLLAMA_MODEL = os.environ.get('OLLAMA_MODEL', 'gemma2:2b')
-OLLAMA_TIMEOUT = int(os.environ.get('OLLAMA_TIMEOUT', '90'))
+OLLAMA_TIMEOUT = int(os.environ.get('OLLAMA_TIMEOUT', '180'))
 OLLAMA_NUM_CTX = int(os.environ.get('OLLAMA_NUM_CTX', '4096'))
 # Target output: about 70 words (verdict + URL check + advice).
 # num_predict is a hard ceiling; the prompt aims near 70, _cap_words pins it.
@@ -20,7 +20,7 @@ OLLAMA_NUM_CTX = int(os.environ.get('OLLAMA_NUM_CTX', '4096'))
 # line the reader most needs. The request used to hardcode 190 here while this
 # variable sat unread, so the knob was dead: .env and the README both
 # advertised a value that never reached Ollama.
-OLLAMA_NUM_PREDICT = int(os.environ.get('OLLAMA_NUM_PREDICT', '300'))
+OLLAMA_NUM_PREDICT = int(os.environ.get('OLLAMA_NUM_PREDICT', '220'))
 # Model stays in VRAM only 5 min after last explanation (no background run).
 OLLAMA_KEEP_ALIVE = os.environ.get('OLLAMA_KEEP_ALIVE', '5m')
 
@@ -63,7 +63,7 @@ def is_threat_category(category: str) -> bool:
 # into those three rather than one sentence each.
 _SYSTEM_PROMPT = (
     "You are an email security analyst. Explain one classification to a "
-    "non-technical inbox owner in four to five sentences, about 120 to 160 "
+    "non-technical inbox owner in four to five sentences, about 90 to 120 "
     "words in total.\n"
     "Output ONLY those sentences. No preamble, no lists, no bullet "
     "points, no markdown, no restating these rules."
@@ -82,7 +82,7 @@ FACTS (use these; invent nothing beyond them):
 - Risk components: {risk_facts}
 
 Write four to five sentences of plain English for a non-technical inbox owner,
-about 120 to 160 words in total.
+about 90 to 120 words in total.
 
 Required content, in this order -- these are what to COVER, not one sentence
 each. Fold them into the sentences above. The action for the reader must be
@@ -259,7 +259,7 @@ def _clean_output(text: str) -> str:
     return text.strip()
 
 
-def _cap_words(text: str, limit: int = 160) -> str:
+def _cap_words(text: str, limit: int = 120) -> str:
     """Cut to last full sentence within `limit` words — never mid-sentence."""
     text = text.replace('[link]', '').strip()
     text = re.sub(r'\s+', ' ', text)
@@ -306,8 +306,8 @@ _REFUSAL_MARKERS = (
 # The user's contract: a local explanation is 120 to 160 words. Outputs outside
 # the band are rejected, retried once, then fall through to the short
 # deterministic summary so the UI never shows a truncated sentence.
-_MIN_WORDS = 120
-_MAX_WORDS = 160
+_MIN_WORDS = 90
+_MAX_WORDS = 120
 # The mirror image of _UNSAFE_ON_THREAT: threat advice on SAFE mail. This
 # shipped once while testing prompt B -- a promotion email was told to "delete
 # the email" because the model chose the threat branch. The branch is now fixed

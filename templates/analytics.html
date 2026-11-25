@@ -700,6 +700,8 @@ main { overflow-x: clip; }
     </div>
 
 </div>
+
+{% include "_sender_queue.html" %}
 {% endblock %}
 
 {% block extra_scripts %}
@@ -1537,8 +1539,6 @@ main { overflow-x: clip; }
     });
 })();
 </script>
-
-{% include "_sender_queue.html" %}
 
 <script>
 // The sender queue selects domains but acts on the emails behind them.
