@@ -3223,7 +3223,7 @@ def cancel_analysis(task_id):
 
 @app.route('/api/analysis_status/<task_id>')
 @login_required
-@rate_limit(max_req=120, window=60)
+@rate_limit(max_req=600, window=60)
 def analysis_status(task_id):
     with analysis_tasks_lock:
         task = analysis_tasks.get(task_id)

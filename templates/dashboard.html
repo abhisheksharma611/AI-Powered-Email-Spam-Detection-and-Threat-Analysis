@@ -1261,6 +1261,7 @@ function showAlert(message, type = 'info') {
 // ============================================================================
 
 let analysisPollingInterval = null;
+let lastAnalysisProgress = 0;
 let currentTaskId = null;
 let isRateLimited = false;
 
@@ -1480,45 +1481,62 @@ function startProgressPolling(taskId) {
         clearInterval(analysisPollingInterval);
     }
     
-    // Poll every 500ms
-    analysisPollingInterval = setInterval(() => {
-        fetch(`/api/analysis_status/${taskId}`)
-        .then(response => response.json())
-        .then(data => {
-            if (data.error) {
-                throw new Error(data.error);
-            }
-            
-            updateModalStatus(data.progress, data.status);
-            
-            if (data.complete) {
-                // Stop polling
-                clearInterval(analysisPollingInterval);
-                analysisPollingInterval = null;
-                currentTaskId = null;  // Clear task ID on completion
-                
-                if (data.error) {
-                    // Show error
-                    updateModalStatus(data.progress, 'Analysis failed: ' + data.error, true);
-                    resetAnalysisButton();
-                } else {
-                    // Show success and redirect
-                    updateModalStatus(100, 'Analysis complete! Redirecting to results...');
-                    setTimeout(() => {
-                        window.location.href = '/results';
-                    }, 1500);
-                }
-            }
-        })
-        .catch(error => {
-            console.error('Error polling status:', error);
+    // Poll every 1000ms. 500ms was exactly 120 requests/minute, the status
+    // endpoint's limit, so a small overrun killed the whole analysis modal.
+    analysisPollingInterval = setInterval(() => pollProgress(taskId), 1000);
+}
+
+function pollProgress(taskId) {
+    fetch(`/api/analysis_status/${taskId}`)
+    .then(response => {
+        if (response.status === 429) {
+            const secs = Math.max(parseInt(response.headers.get('Retry-After') || '1', 10), 1);
+            const error = new Error('Too many progress checks — retrying in ' + secs + 's');
+            error.rateLimited = true;
+            error.retryAfter = secs;
+            throw error;
+        }
+        return response.json();
+    })
+    .then(data => {
+        if (data.error) {
+            throw new Error(data.error);
+        }
+
+        lastAnalysisProgress = data.progress;
+        updateModalStatus(data.progress, data.status);
+
+        if (data.complete) {
             clearInterval(analysisPollingInterval);
             analysisPollingInterval = null;
-            currentTaskId = null;  // Clear task ID on error
-            updateModalStatus(0, 'Error checking progress: ' + error.message, true);
-            resetAnalysisButton();
-        });
-    }, 500);
+            currentTaskId = null;
+            if (data.error) {
+                updateModalStatus(data.progress, 'Analysis failed: ' + data.error, true);
+                resetAnalysisButton();
+            } else {
+                updateModalStatus(100, 'Analysis complete! Redirecting to results...');
+                setTimeout(() => {
+                    window.location.href = '/results';
+                }, 1500);
+            }
+        }
+    })
+    .catch(error => {
+        if (error.rateLimited) {
+            // A transient 429 must not cancel the analysis. Pause and resume.
+            clearInterval(analysisPollingInterval);
+            analysisPollingInterval = null;
+            updateModalStatus(lastAnalysisProgress, error.message);
+            setTimeout(() => startProgressPolling(taskId), error.retryAfter * 1000);
+            return;
+        }
+        console.error('Error polling status:', error);
+        clearInterval(analysisPollingInterval);
+        analysisPollingInterval = null;
+        currentTaskId = null;
+        updateModalStatus(0, 'Error checking progress: ' + error.message, true);
+        resetAnalysisButton();
+    });
 }
 
 let analysisStartTime = null;
