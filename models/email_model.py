@@ -117,8 +117,20 @@ class SenderReputation(db.Model):
     # Primary identification
     id = db.Column(db.Integer, primary_key=True)
     
-    # Sender identifier (unique - one record per sender)
-    sender_email = db.Column(db.String(255), unique=True, index=True, nullable=False)
+    # Owner. Reputation is a judgement about a sender formed from one account's
+    # own mail, so it must not carry across accounts: sharing it meant user A's
+    # scan silently altered user B's risk scores. Combined with sender_email
+    # below to give one record per (user, sender).
+    user_email = db.Column(db.String(255), index=True, nullable=False)
+    
+    # Sender identifier. Uniqueness is now (user_email, sender_email) via
+    # __table_args__ -- a bare unique=True here would forbid a second account
+    # from ever recording the same sender and raise IntegrityError on insert.
+    sender_email = db.Column(db.String(255), index=True, nullable=False)
+    
+    __table_args__ = (
+        db.UniqueConstraint('user_email', 'sender_email', name='uq_sr_user_sender'),
+    )
     
     # Email counts
     total_emails = db.Column(db.Integer, default=0)
@@ -251,11 +263,21 @@ class LearnedKeyword(db.Model):
     # Primary identification
     id = db.Column(db.Integer, primary_key=True)
     
+    # Owner. Learned vocabulary is extracted from one account's own confirmed
+    # threats, so it is scoped to that account rather than shared. Uniqueness is
+    # the (user_email, keyword) pair via __table_args__; a bare unique on
+    # keyword alone would make the second account's insert fail.
+    user_email = db.Column(db.String(255), index=True, nullable=False)
+    
     # Keyword fields
-    keyword = db.Column(db.String(100), unique=True, index=True, nullable=False)
+    keyword = db.Column(db.String(100), index=True, nullable=False)
     category = db.Column(db.String(50), index=True)
     frequency = db.Column(db.Integer, default=1)
     weight = db.Column(db.Integer, default=5)
+    
+    __table_args__ = (
+        db.UniqueConstraint('user_email', 'keyword', name='uq_lk_user_keyword'),
+    )
     
     # Timestamps
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
@@ -274,4 +296,80 @@ class LearnedKeyword(db.Model):
             'weight': self.weight,
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None
+        }
+
+
+class DomainReputation(db.Model):
+    """Last local DNS/header assessment of one sender domain, per account.
+
+    Row is advisory evidence only: nothing here changes a category, and the
+    domain_boost is bounded before it reaches the risk score.
+    """
+    __tablename__ = 'domain_reputation'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_email = db.Column(db.String(255), index=True, nullable=False)
+    domain = db.Column(db.String(255), index=True, nullable=False)
+
+    auth_spf = db.Column(db.String(16), default='none')
+    auth_dkim = db.Column(db.String(16), default='none')
+    auth_dmarc = db.Column(db.String(16), default='none')
+    mx = db.Column(db.Boolean, nullable=True)  # None = lookup unavailable
+    age_days = db.Column(db.Integer, nullable=True)
+    received_ips = db.Column(db.JSON, nullable=True)
+    domain_boost = db.Column(db.Integer, default=0)
+    status = db.Column(db.String(20), default='unavailable')
+    reasons = db.Column(db.JSON, nullable=True)
+
+    checked_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint('user_email', 'domain', name='uq_dr_user_domain'),
+    )
+
+    def to_dict(self):
+        return {
+            'id': self.id, 'user_email': self.user_email, 'domain': self.domain,
+            'auth_spf': self.auth_spf, 'auth_dkim': self.auth_dkim,
+            'auth_dmarc': self.auth_dmarc, 'mx': self.mx,
+            'age_days': self.age_days, 'received_ips': self.received_ips,
+            'domain_boost': self.domain_boost, 'status': self.status,
+            'reasons': self.reasons,
+            'checked_at': self.checked_at.isoformat() if self.checked_at else None,
+        }
+
+
+class AttachmentScan(db.Model):
+    """One file-level finding for an analysed email, per account."""
+    __tablename__ = 'attachment_scans'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_email = db.Column(db.String(255), index=True, nullable=False)
+    email_id = db.Column(db.String(100), index=True, nullable=False)
+    filename = db.Column(db.String(255), nullable=False)
+    extension = db.Column(db.String(16), nullable=True)
+    status = db.Column(db.String(20), default='unavailable')
+    executable = db.Column(db.Boolean, default=False)
+    script = db.Column(db.Boolean, default=False)
+    lure = db.Column(db.Boolean, default=False)
+    signal_boost = db.Column(db.Integer, default=0)
+    snippet = db.Column(db.Text, nullable=True)
+
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint('user_email', 'email_id', 'filename',
+                            name='uq_as_user_email_file'),
+    )
+
+    def to_dict(self):
+        return {
+            'id': self.id, 'email_id': self.email_id, 'filename': self.filename,
+            'extension': self.extension, 'status': self.status,
+            'executable': self.executable, 'script': self.script,
+            'lure': self.lure, 'signal_boost': self.signal_boost,
+            'snippet': self.snippet,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
         }
