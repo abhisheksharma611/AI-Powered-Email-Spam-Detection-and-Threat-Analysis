@@ -373,3 +373,67 @@ class AttachmentScan(db.Model):
             'snippet': self.snippet,
             'created_at': self.created_at.isoformat() if self.created_at else None,
         }
+
+
+class MailActionAudit(db.Model):
+    """One consented mailbox action, with its status and undo state.
+
+    Every row is written by an explicit user action. Signals never create one.
+    """
+    __tablename__ = 'mail_action_audit'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_email = db.Column(db.String(255), index=True, nullable=False)
+    email_id = db.Column(db.String(100), index=True, nullable=False)
+    action = db.Column(db.String(32), nullable=False)
+    target = db.Column(db.String(255), nullable=True)
+    reason = db.Column(db.Text, nullable=True)
+    consent_token = db.Column(db.String(64), nullable=True, index=True)
+    status = db.Column(db.String(20), default='pending')
+    undo_state = db.Column(db.String(20), default='none')
+    scheduled_for = db.Column(db.DateTime, nullable=True)
+    executed_at = db.Column(db.DateTime, nullable=True)
+    undone_at = db.Column(db.DateTime, nullable=True)
+
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow,
+                           onupdate=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            'id': self.id, 'user_email': self.user_email,
+            'email_id': self.email_id, 'action': self.action,
+            'target': self.target, 'reason': self.reason,
+            'consent_token': self.consent_token, 'status': self.status,
+            'undo_state': self.undo_state,
+            'scheduled_for': self.scheduled_for.isoformat() if self.scheduled_for else None,
+            'executed_at': self.executed_at.isoformat() if self.executed_at else None,
+            'undone_at': self.undone_at.isoformat() if self.undone_at else None,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class ActionUndo(db.Model):
+    """Undo token for a reversible action. One token, one use."""
+    __tablename__ = 'action_undo'
+
+    id = db.Column(db.Integer, primary_key=True)
+    token = db.Column(db.String(64), index=True, unique=True, nullable=False)
+    audit_id = db.Column(db.Integer, nullable=False)
+    user_email = db.Column(db.String(255), index=True, nullable=False)
+    action = db.Column(db.String(32), nullable=True)
+    email_id = db.Column(db.String(100), nullable=True)
+    target = db.Column(db.String(255), nullable=True)
+    state = db.Column(db.String(20), default='active')
+    expires_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            'id': self.id, 'token': self.token, 'audit_id': self.audit_id,
+            'user_email': self.user_email, 'action': self.action,
+            'email_id': self.email_id, 'target': self.target,
+            'state': self.state,
+            'expires_at': self.expires_at.isoformat() if self.expires_at else None,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+        }
