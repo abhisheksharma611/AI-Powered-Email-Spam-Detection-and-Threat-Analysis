@@ -20,10 +20,11 @@ from config import config
 from utils.auth import init_oauth
 from utils.gmail_client import GmailClient, prepare_for_model, GmailFetchError
 from utils.ai_explanation import generate_ai_explanation
-from utils.laya_client import analyze_email as laya_analyze
+from utils.domain_intel import analyze_domain
+from utils.attachment_intel import analyze_attachments
 from models.predictor import Predictor
-from models.predictor import risk_from_confidence
-from models.email_model import db, Email, SenderReputation, OAuthStore, ScanSession
+from models.email_model import (db, Email, SenderReputation, OAuthStore,
+                                ScanSession, DomainReputation, AttachmentScan)
 from utils.helpers import (
     calculate_urgency, learn_keywords_from_email, apply_adaptive_keyword_boost,
     build_risk_breakdown, generate_explanation_summary, get_matched_learned_keywords,
@@ -99,6 +100,27 @@ VIEW_FILTERS = ('all', 'threat', 'safe')
 CHART_LABELS = ['Not Spam', 'Spam', 'Promotion', 'Phishing', 'Malware', 'Newsletter']
 CHART_LABELS_ALT = ['Spam', 'Not Spam', 'Promotion', 'Phishing', 'Malware', 'Newsletter']
 
+# Display name + colour per stored category key. Both were previously derived
+# independently in each template ('Not Spam' if category == 'legitimate' else
+# category|title, and a per-file colour map), which is how the two pages ended
+# up able to disagree. One definition now, consumed by server and client.
+CATEGORY_DISPLAY_NAMES = {
+    'legitimate': 'Not Spam', 'spam': 'Spam', 'phishing': 'Phishing',
+    'malware': 'Malware', 'promotion': 'Promotion', 'newsletter': 'Newsletter',
+}
+CATEGORY_HEX = {
+    'legitimate': '#22c55e', 'spam': '#ef4444', 'phishing': '#ff0800',
+    'malware': '#6f42c1', 'promotion': '#f97316', 'newsletter': '#0ea5e9',
+}
+# The same icons _cat_meta() returns (app.py:2286), hoisted to a module constant
+# so the Top 5 table can render a category marker without calling a function
+# defined hundreds of lines below it.
+CATEGORY_ICONS = {
+    'legitimate': 'fa-check-circle', 'spam': 'fa-exclamation-triangle',
+    'phishing': 'fa-skull-crossbones', 'malware': 'fa-virus',
+    'promotion': 'fa-bullhorn', 'newsletter': 'fa-newspaper',
+}
+
 # ── App Factory ────────────────────────────────────────────────────────────────
 app = Flask(__name__)
 _flask_env = os.environ.get('FLASK_ENV', 'development')
@@ -116,6 +138,80 @@ migrate = Migrate(app, db)
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
+
+def ensure_model_columns(_db):
+    """Add any model-declared column that its table is missing. Returns the names.
+
+    db.create_all() only CREATES absent tables. It never ADDS an absent column to
+    a table that already exists, so a database file older than the model diverges
+    from it silently -- no error at startup, no warning, just a broken write path
+    later.
+
+    That is not hypothetical. Restoring a database backup taken before the
+    user_email column was added left sender_reputation and learned_keywords
+    without it, and every email save then died on
+    `no such column: sender_reputation.user_email`. A 93-email scan reported
+    "0 passed, 93 failed" while the results page quietly displayed 36 stale rows
+    from the restore, so the scan looked like it had worked.
+
+    Safe by construction: it reads the live schema, adds only columns the model
+    already declares and the table actually lacks, and never drops or rewrites
+    anything. Existing rows get NULL, which is why the added columns must be
+    nullable or backfilled -- user_email is non-nullable in the model, so it is
+    added nullable here and backfilled to the sole owner below.
+    """
+    from sqlalchemy import inspect as _sa_inspect, text as _sa_text
+
+    inspector = _sa_inspect(_db.engine)
+    existing_tables = set(inspector.get_table_names())
+    added = []
+
+    for table in _db.metadata.sorted_tables:
+        if table.name not in existing_tables:
+            continue                      # create_all just made it; it is complete
+        present = {c['name'] for c in inspector.get_columns(table.name)}
+        for col in table.columns:
+            if col.name in present:
+                continue
+            # compile() takes the dialect, not the engine.
+            ddl = ('ALTER TABLE %s ADD COLUMN %s %s'
+                   % (table.name, col.name,
+                      col.type.compile(dialect=_db.engine.dialect)))
+            _db.session.execute(_sa_text(ddl))
+            added.append('%s.%s' % (table.name, col.name))
+            logger.info("Schema self-heal: ADD COLUMN %s", ddl)
+
+    if added:
+        _db.session.commit()
+
+    # Backfill non-nullable-in-the-model columns that arrived empty. Reputation
+    # and learned keywords are per-account; when only one account exists, every
+    # pre-existing row belongs to it.
+    if 'sender_reputation.user_email' in added:
+        try:
+            owners = [r[0] for r in _db.session.execute(
+                _sa_text('SELECT DISTINCT user_email FROM emails')
+            ) if r[0]]
+        except Exception:
+            owners = []
+        if len(owners) == 1:
+            _db.session.execute(_sa_text(
+                'UPDATE sender_reputation SET user_email = :u '
+                'WHERE user_email IS NULL'), {'u': owners[0]})
+            _db.session.execute(_sa_text(
+                'UPDATE learned_keywords SET user_email = :u '
+                'WHERE user_email IS NULL'), {'u': owners[0]})
+            _db.session.commit()
+            logger.info("Schema self-heal: backfilled pre-existing rows to %s",
+                        owners[0])
+        elif len(owners) > 1:
+            logger.warning(
+                "Schema self-heal: %d accounts in emails but sender_reputation."
+                "user_email was empty; leaving those rows NULL. Re-scan to "
+                "rebuild them.", len(owners))
+
+    return added
+
 predictor = Predictor()
 if predictor.is_trained:
     logger.info("Predictor initialized successfully!")
@@ -124,6 +220,12 @@ else:
 
 with app.app_context():
     db.create_all()
+    _added = ensure_model_columns(db)
+    if _added:
+        logger.warning("Schema self-heal added %d missing column(s): %s",
+                       len(_added), ", ".join(_added))
+    else:
+        logger.info("Schema self-heal: model and database already agree.")
     logger.info("Database tables created successfully!")
 
 
@@ -163,6 +265,45 @@ def seven_days_ago_local():
     datetime.utcnow() for anything compared against it.
     """
     return datetime.now(IST_OFFSET).replace(tzinfo=None) - timedelta(days=7)
+
+
+# ── Analytics display windows ────────────────────────────────────────────────
+# Three choices on the Analytics page. 'scan' keeps the historical behaviour --
+# the single most recent scan, which is what the page has always shown. The two
+# date windows cut across scans by Email.date instead, because a user who wants
+# "the last 30 days" means that regardless of how the scans happened to fall.
+ANALYTICS_WINDOWS = {
+    '7d': {'label': 'Last 7 Days', 'days': 7},
+    '30d': {'label': 'Last 30 Days', 'days': 30},
+    'scan': {'label': 'Last Scan', 'days': None},
+}
+DEFAULT_ANALYTICS_WINDOW = 'scan'
+
+# Both the Inbox Analytics page and the Threat Console now offer the same three
+# windows, so the vocabulary is shared rather than declared per page.
+# ANALYTICS_WINDOWS keeps its original name -- it is read in several places and
+# renaming it buys nothing.
+WINDOW_KINDS = frozenset(('7d', '30d', 'scan'))
+DEFAULT_WINDOW = 'scan'
+
+# THREAT_CATEGORIES is already declared at the top of the file with the same
+# three values, so it is deliberately NOT redefined here. Measured on live data
+# the Threat Console timeline was rendering 23 rows of which 0 were threats --
+# reusing this constant is what stops the page listing newsletters under a
+# heading about attacks.
+
+
+def window_start_local(kind):
+    """Cutoff for a date window, in the same naive-IST frame as Email.date.
+
+    Returns None for 'scan', which has no date cutoff -- it is bounded by scan_id
+    instead. Callers must not treat None as "now", or every row would be filtered
+    out and Analytics would read as an empty inbox.
+    """
+    days = ANALYTICS_WINDOWS[kind]['days']
+    if days is None:
+        return None
+    return datetime.now(IST_OFFSET).replace(tzinfo=None) - timedelta(days=days)
 
 
 def format_ist(dt, fmt='%Y-%m-%d %I:%M %p IST'):
@@ -222,6 +363,23 @@ def empty_category_counts():
     return {c: 0 for c in CATEGORIES_ALL}
 
 
+def sort_category_counts(counts):
+    """Category counts ordered most -> fewest for display.
+
+    The plain `sorted(..., key=count, reverse=True)` this replaces left the tie
+    order to whatever the input dict happened to be, so categories with equal
+    counts -- especially the run of zeros at the end -- came out in a different
+    sequence depending on how the counts were built. The client re-sorts the
+    same way, and a table whose rows reshuffle on a window change reads as a
+    bug even when every number is right.
+
+    Ties break on CATEGORIES_ALL order, which is fixed and shared by both sides.
+    """
+    order = {c: i for i, c in enumerate(CATEGORIES_ALL)}
+    return dict(sorted(counts.items(),
+                       key=lambda kv: (-kv[1], order.get(kv[0], len(order)))))
+
+
 def chart_data_from_counts(counts, labels=None):
     lbl = labels or CHART_LABELS
     # Display labels use 'Not Spam' but the stored counts are keyed 'legitimate'
@@ -256,7 +414,11 @@ def time_greeting():
 
 
 def risk_level_for_score(score):
-    if score >= 61:
+    # High starts at 70, matching calculate_urgency_level() in utils/helpers.py.
+    # The two scales were 61 (risk) and 70 (urgency), so one email could be
+    # reported as "Medium urgency" and "High risk" at the same time. Both now
+    # read High 70-100, Medium 41-69, Low 0-40.
+    if score >= 70:
         return 'High'
     if score >= 41:
         return 'Medium'
@@ -264,6 +426,14 @@ def risk_level_for_score(score):
 
 
 def risk_badge_color(level):
+    """Bootstrap variant for a risk level.
+
+    Kept even though neither analytics template reads it any more: the
+    Inbox Risk Level card that consumed it was removed during the page split, so
+    this is now dead. It is a one-line mapping that is likely to be needed again
+    if a risk badge is reintroduced, and deleting a public helper is a wider
+    change than this task calls for. Flagged rather than silently removed.
+    """
     return {'Low': 'success', 'Medium': 'warning', 'High': 'danger'}.get(level, 'secondary')
 
 
@@ -399,8 +569,14 @@ def is_trusted_sender(sender_email):
 # ── Sender Reputation ─────────────────────────────────────────────────────────
 
 def update_sender_reputation(sender_email, category, urgency_score, db_session=None,
-                             model_word_count=None):
+                             model_word_count=None, *, user_email: str):
     """Fold one message into a sender's reputation.
+
+    Scoped to one account. Reputation is built by judging a sender from one
+    user's own mail; leaving it shared let one account's scan silently move
+    another account's risk scores. user_email is keyword-only and required so
+    that a caller cannot forget it and fall back to a global row -- which is
+    what previously happened.
 
     `model_word_count` is the length of the string the classifier actually read.
     When it is below THIN_INPUT_WORDS the message is still counted in
@@ -415,10 +591,12 @@ def update_sender_reputation(sender_email, category, urgency_score, db_session=N
     """
     session = db_session or db.session
     thin = (model_word_count is not None and model_word_count < THIN_INPUT_WORDS)
-    rep = session.query(SenderReputation).filter_by(sender_email=sender_email).first()
+    rep = session.query(SenderReputation).filter_by(
+        sender_email=sender_email, user_email=user_email).first()
     if not rep:
         rep = SenderReputation(
-            sender_email=sender_email, reputation_score=0.0, risk_level='Low',
+            sender_email=sender_email, user_email=user_email,
+            reputation_score=0.0, risk_level='Low',
             total_emails=0, phishing_count=0, malware_count=0,
             spam_count=0, high_urgency_count=0,
         )
@@ -532,6 +710,69 @@ def prune_deleted_emails(gmail_client, user_email, session=None):
 
 # ── Analysis Service (shared by sync + async) ─────────────────────────────────
 
+def _persist_signal_evidence(session, email_id, user_email, domain_signal,
+                             attachment_info):
+    """Stage advisory signal rows. The caller's commit writes them atomically."""
+    try:
+        domain = (domain_signal or {}).get('domain') or ''
+        if domain:
+            row = DomainReputation.query.filter_by(
+                user_email=user_email, domain=domain).first()
+            if row is None:
+                row = DomainReputation(user_email=user_email, domain=domain)
+                session.add(row)
+            row.auth_spf = domain_signal.get('spf') or 'none'
+            row.auth_dkim = domain_signal.get('dkim') or 'none'
+            row.auth_dmarc = domain_signal.get('dmarc') or 'none'
+            row.mx = domain_signal.get('mx')
+            row.age_days = domain_signal.get('age_days')
+            row.received_ips = domain_signal.get('received_ips') or []
+            row.domain_boost = int(domain_signal.get('domain_boost') or 0)
+            row.status = domain_signal.get('status') or 'unavailable'
+            row.reasons = domain_signal.get('reasons') or []
+            row.checked_at = datetime.utcnow()
+        for finding in (attachment_info or {}).get('findings') or []:
+            filename = finding.get('filename')
+            if not filename:
+                continue
+            row = AttachmentScan.query.filter_by(
+                user_email=user_email, email_id=email_id,
+                filename=filename).first()
+            if row is None:
+                row = AttachmentScan(user_email=user_email, email_id=email_id,
+                                     filename=filename)
+                session.add(row)
+            row.extension = finding.get('extension')
+            row.status = finding.get('status') or 'unavailable'
+            row.executable = bool(finding.get('executable'))
+            row.script = bool(finding.get('script'))
+            row.lure = bool(finding.get('lure'))
+            row.signal_boost = int(attachment_info.get('attachment_boost') or 0)
+            row.snippet = (attachment_info.get('snippet') or '')[:300]
+    except Exception as e:
+        logger.warning('Could not stage signal evidence for %r: %s', email_id, e)
+
+
+def _load_attachment_data(gmail_client, emails):
+    """Fetch bytes for supported, bounded attachments.
+
+    shortcut: opt-in via SCAN_ATTACHMENTS; a full-body pipeline should replace
+    this per-file GET when scans grow past a few dozen messages.
+    """
+    for email in emails:
+        loaded = []
+        for ref in (email.get('attachments') or [])[:5]:
+            filename = str(ref.get('filename') or '').lower()
+            if not filename.endswith(('.pdf', '.docx', '.txt')):
+                continue
+            if int(ref.get('size') or 0) > 2_000_000:
+                continue
+            data = gmail_client.get_attachment(email['id'], ref['attachmentId'])
+            if data:
+                loaded.append({**ref, 'data': data})
+        email['attachments'] = loaded
+
+
 def _prepare_email_data(emails):
     """Build the model input and the per-email metadata.
 
@@ -551,11 +792,28 @@ def _prepare_email_data(emails):
     still see everything.
     """
     texts, metadata = [], []
+    domain_cache = {}
     for i, em in enumerate(emails):
         full_body = em.get('body', '') or em.get('snippet', '')
         subject = em.get('subject', '') or ''
-        model_text = prepare_for_model(f"{subject} {full_body}".strip())
+        # The sender goes in here so the classifier sees it, exactly as the
+        # trainer saw it in the sender_email column. Same function, same
+        # keyword, so train and serve cannot drift apart silently.
+        model_text = prepare_for_model(f"{subject} {full_body}".strip(),
+                                       sender=em.get('sender'))
         texts.append(model_text)
+        # Local signal evidence. Both helpers are neutral on failure, so a
+        # missing DNS answer or unreadable file cannot change a verdict here.
+        headers = em.get('headers') or []
+        domain_signal = analyze_domain(em.get('sender'), headers,
+                                       cache=domain_cache)
+        attachment_refs = em.get('attachments') or []
+        attachment_findings = (analyze_attachments(attachment_refs)
+                               if attachment_refs else
+                               {'count': 0, 'scanned': 0, 'findings': [],
+                                'snippet': '', 'prepared_text': '',
+                                'attachment_boost': 0, 'status': 'empty',
+                                'reasons': []})
         metadata.append({
             'index': i,
             'id': em.get('id', f'email_{i}'),
@@ -570,6 +828,9 @@ def _prepare_email_data(emails):
             # guards below measure the model's input rather than re-deriving a
             # different one from the full body. `body` is uncapped; this is not.
             'model_text': model_text,
+            'headers': headers,
+            'domain_signal': domain_signal,
+            'attachment_findings': attachment_findings,
         })
     return texts, metadata
 
@@ -577,6 +838,13 @@ def _prepare_email_data(emails):
 def _process_single_email(metadata, prediction, user_email, db_session=None,
                           scan_id=None):
     sess = db_session or db.session
+    # Local signal evidence is advisory: it is stored, shown and capped, but
+    # never decides a category on its own.
+    domain_signal = metadata.get('domain_signal') or analyze_domain(
+        metadata.get('sender'), metadata.get('headers') or [])
+    attachment_info = metadata.get('attachment_findings') or {}
+    _persist_signal_evidence(sess, metadata['id'], user_email,
+                             domain_signal, attachment_info)
     cat = prediction['category']
     risk_score = prediction['risk_score']
     is_spam = prediction['is_spam']
@@ -589,8 +857,13 @@ def _process_single_email(metadata, prediction, user_email, db_session=None,
     # model_text, so the guards can never silently switch off.
     model_text = metadata.get('model_text')
     if model_text is None:
+        # Must pass the sender for the same reason the primary path does: this
+        # string is what the thin-input guard measures, and if it differed from
+        # the string the classifier actually read, the word count would be
+        # measuring a different message.
         model_text = prepare_for_model(
-            f"{metadata.get('subject', '')} {metadata.get('body', metadata.get('snippet', ''))}".strip())
+            f"{metadata.get('subject', '')} {metadata.get('body', metadata.get('snippet', ''))}".strip(),
+            sender=metadata.get('sender'))
     model_word_count = len(model_text.split())
     thin_input = model_word_count < THIN_INPUT_WORDS
 
@@ -631,14 +904,15 @@ def _process_single_email(metadata, prediction, user_email, db_session=None,
         record.explanation_summary = ""
 
         record.risk_score = apply_adaptive_keyword_boost(
-            metadata['subject'], metadata.get('body', metadata['snippet']), record.risk_score, sess
+            metadata['subject'], metadata.get('body', metadata['snippet']), record.risk_score, sess,
+            user_email=user_email
         )
 
         sender_risk = 'Low'
         if metadata['sender']:
             _, sender_risk = update_sender_reputation(
                 metadata['sender'], cat, urgency['urgency_score'], sess,
-                model_word_count=model_word_count)
+                model_word_count=model_word_count, user_email=user_email)
             # TRUSTED_SENDER: a confirmed legitimate infrastructure sender never gets
             # a reputation penalty. drive-shares-dm-noreply@google.com reached
             # reputation 100.0 / High, which added +20 to every subsequent Drive
@@ -652,13 +926,15 @@ def _process_single_email(metadata, prediction, user_email, db_session=None,
         #     "Share request for DS.pdf" -> base 63, keyword +20, sender +20, urgency +20
         # The boosts are now combined into a single penalty with its own ceiling, and
         # the total is clamped so the result stays meaningful.
-        matched_kw = get_matched_learned_keywords(metadata['subject'], metadata.get('body', metadata['snippet']), sess)
+        matched_kw = get_matched_learned_keywords(metadata['subject'], metadata.get('body', metadata['snippet']), sess, user_email=user_email)
         flags = []
         base_score = risk_score
         ml_score = int(confidence)
         urg_boost = min(urgency['urgency_score'], 30)
         kw_boost = min(record.risk_score - risk_score, 20)
         snd_boost = 0
+        domain_boost = min(int(domain_signal.get('domain_boost') or 0), 10)
+        attachment_boost = min(int(attachment_info.get('attachment_boost') or 0), 10)
 
         if confidence > 80:
             flags.append('ml_high_confidence')
@@ -669,11 +945,17 @@ def _process_single_email(metadata, prediction, user_email, db_session=None,
             snd_boost = 10 if sender_risk == 'Medium' else 20
         if matched_kw:
             flags.append('learned_keyword_match')
+        if domain_boost:
+            flags.append('domain_signal')
+        if attachment_boost:
+            flags.append('attachment_signal')
 
         # Combined ceiling: at most 20 points of hand-written heuristics, whatever
-        # the individual sources claim. Previously 30-60 points were possible.
+        # the individual sources claim — signals included. They must not become
+        # a second, unchecked boost stack.
         COMBINED_BOOST_CAP = 20
-        combined = min(kw_boost + snd_boost + urg_boost, COMBINED_BOOST_CAP)
+        combined = min(kw_boost + snd_boost + urg_boost + domain_boost
+                       + attachment_boost, COMBINED_BOOST_CAP)
         record.risk_score = min(base_score + combined, 100)
 
         # THIN INPUT CLAMP. Applied last, after the boosts, so nothing can push
@@ -699,13 +981,16 @@ def _process_single_email(metadata, prediction, user_email, db_session=None,
             combined = 0
         # Report the capped total in the breakdown, not the individual raw values,
         # so the breakdown explains the number that was actually stored.
-        breakdown_kw = combined if kw_boost else 0
-        breakdown_snd = 0
-        breakdown_urg = 0
-        if not breakdown_kw:
-            breakdown_snd = combined if snd_boost else 0
-            if not breakdown_snd:
-                breakdown_urg = combined
+        remaining = combined
+        breakdown_domain = min(domain_boost, remaining)
+        remaining -= breakdown_domain
+        breakdown_attachment = min(attachment_boost, remaining)
+        remaining -= breakdown_attachment
+        breakdown_kw = min(kw_boost, remaining)
+        remaining -= breakdown_kw
+        breakdown_snd = min(snd_boost, remaining)
+        remaining -= breakdown_snd
+        breakdown_urg = remaining
         record.risk_level = risk_level_for_score(record.risk_score)
 
         if thin_input_capped:
@@ -716,7 +1001,11 @@ def _process_single_email(metadata, prediction, user_email, db_session=None,
 
         record.risk_breakdown = build_risk_breakdown(
             base_score, ml_score, breakdown_urg, breakdown_kw, breakdown_snd,
-            matched_kw, flags
+            matched_kw, flags,
+            domain_boost=breakdown_domain,
+            attachment_boost=breakdown_attachment,
+            domain_evidence=domain_signal,
+            attachment_findings=attachment_info,
         )
         record.explanation_summary = generate_explanation_summary(
             record.risk_breakdown, cat, urgency['urgency_level'],
@@ -739,7 +1028,7 @@ def _process_single_email(metadata, prediction, user_email, db_session=None,
             # its words are phishing vocabulary, and those words then boost every
             # future message that contains them. "Hello How are you?" is enough
             # to poison a common-word list.
-            cnt = learn_keywords_from_email(metadata['subject'], metadata.get('body', metadata['snippet']), cat, sess, confidence)
+            cnt = learn_keywords_from_email(metadata['subject'], metadata.get('body', metadata['snippet']), cat, sess, confidence, user_email=user_email)
             if cnt > 0:
                 logger.info(f"Learned {cnt} keywords from {cat} email")
         elif cat in ['phishing', 'malware']:
@@ -885,6 +1174,11 @@ def run_analysis(user_email, oauth_token, progress_callback=None,
     emails = gmail_client.get_recent_emails(
         max_results=max_count, query=build_scan_query(period, from_date, to_date))
 
+    # Attachment bytes are opt-in: the list scan only returns references, and a
+    # per-file GET for every message would slow and rate-limit normal scans.
+    if os.environ.get('SCAN_ATTACHMENTS', '').strip().lower() in ('1', 'true', 'yes'):
+        _load_attachment_data(gmail_client, emails)
+
     if not emails:
         return None, describe_empty_scan(period, from_date, to_date)
 
@@ -915,7 +1209,13 @@ def run_analysis(user_email, oauth_token, progress_callback=None,
         batch_meta = metadata[batch_start:batch_start + BATCH]
 
         try:
-            batch_preds = predictor.predict_batch(batch_texts)
+            batch_preds = predictor.predict_batch(
+                batch_texts,
+                domain_boosts=[(m.get('domain_signal') or {}).get('domain_boost', 0)
+                               for m in batch_meta],
+                attachment_boosts=[(m.get('attachment_findings') or {}).get(
+                    'attachment_boost', 0) for m in batch_meta],
+            )
         except Exception:
             batch_preds = [predictor.predict_single(t) for t in batch_texts]
 
@@ -1248,189 +1548,693 @@ def dashboard():
 
 # ── Analytics ─────────────────────────────────────────────────────────────────
 
+def _build_analytics_payload(user_email, window):
+    """Everything the Analytics page renders, for one display window.
+
+    One function for both the full page and the fragment route, so the two cannot
+    disagree -- the failure mode that produced the original "Analytics said 50,
+    Results said 500" bug this file already carries a comment about.
+
+    Returns (payload, error). error is None, 'no_scan' (nothing analysed at all)
+    or 'no_data' (the chosen window is empty).
+    """
+    if window not in ANALYTICS_WINDOWS:
+        window = DEFAULT_ANALYTICS_WINDOW
+    win = ANALYTICS_WINDOWS[window]
+    start = window_start_local(window)
+
+    if window == 'scan':
+        scan_id, scan_scope = resolve_scan(user_email)
+        if not scan_id:
+            return None, 'no_scan'
+        q = Email.query.filter_by(user_email=user_email, scan_id=scan_id)
+    else:
+        # Date windows cut across scans. Dedupe by Email.id keeping the freshest
+        # row, because the same Gmail message can be stored under more than one
+        # scan_id once someone re-scans -- filtering on date alone would then
+        # count it twice and Analytics would disagree with the Results page on
+        # the same underlying mail.
+        q = Email.query.filter(Email.user_email == user_email,
+                               Email.date.isnot(None),
+                               Email.date >= start)
+        scan_scope = None
+
+    all_rows = q.order_by(Email.updated_at.desc()).all()
+    recent = {}
+    for e in all_rows:
+        if e.id not in recent:
+            recent[e.id] = e
+    recent = list(recent.values())
+
+    if not recent:
+        if window == 'scan':
+            return None, 'no_scan'
+        return None, 'no_data'
+
+    cat_counts = empty_category_counts()
+    for e in recent:
+        if e.category in cat_counts:
+            cat_counts[e.category] += 1
+
+    # Divide by ALL rows, not just the ones carrying a score. This filtered
+    # out rows with a NULL/0 urgency_score, so on the current scan it
+    # averaged 42 emails and reported 23.9 while the true mean over all 94
+    # is 10.7 -- more than double. A missing score is a zero for a mean,
+    # otherwise the average describes only the subset that happened to
+    # score, which is not what the card claims.
+    avg_urgency = (round(sum(e.urgency_score or 0 for e in recent) / len(recent), 1)
+                   if recent else 0)
+    # Read the STORED urgency_level rather than re-deciding "High" with a
+    # second cutoff. This used >= 70 while the stored level came from
+    # calculate_urgency_level(), which called High at 61 -- so an email
+    # scoring 61-69 was labelled High on the results page and dropped here.
+    # The level is already computed and stored, so read it. Both scales are
+    # now High >= 70 / Medium 41-69 / Low 0-40.
+    high_urgency = sum(1 for e in recent if e.urgency_level == 'High')
+
+    # Top 5 over the windowed set. It used to apply its own 7-day filter
+    # inside a scan-wide list, which made the label and the data two different
+    # things; the window is now the single place that decides scope.
+    top5 = sorted([e for e in recent if e.urgency_score],
+                  key=lambda e: e.urgency_score, reverse=True)[:5]
+    top5_data = [{
+        'id': e.id, 'subject': e.subject, 'sender': e.sender,
+        'date': format_user_date(e.date), 'category': e.category,
+        'urgency_score': e.urgency_score or 0, 'urgency_level': e.urgency_level,
+        'date_utc': (e.date.isoformat() + 'Z') if e.date else '',
+        # Display label + colour so the template and the client never re-derive
+        # the 'legitimate' -> 'Not Spam' mapping and risk disagreeing.
+        'category_label': CATEGORY_DISPLAY_NAMES.get(e.category, e.category),
+        'category_color': CATEGORY_HEX.get(e.category, '#888888'),
+        # Icon too, from the same _cat_meta() map the results page uses, so the
+        # category marker in this table is the same glyph the rest of the app
+        # shows rather than a third hand-maintained mapping.
+        'category_icon': CATEGORY_ICONS.get(e.category, 'fa-circle'),
+    } for e in top5]
+
+    # Per-band counts, used ONLY to dim the empty bands in the risk-chart legend
+    # (the Low / Medium / High key under "Inbox Risk Score"). Bands with nothing
+    # in them are dimmed, exactly as a category with a count of 0 is dimmed in
+    # the other legends -- otherwise the key advertises a range that has no mail
+    # in it and the reader cannot tell which bands are in play.
+    #
+    # These are counts over ALL mail in the window, which is why this is not the
+    # aggregate "Risk Distribution" card that was removed earlier for
+    # duplicating the Threat Console's severity chart. No card is drawn from
+    # these numbers; they only decide which legend entries look muted.
+    #
+    # Counted over DAYS, not emails -- see the block below risk_trend_values,
+    # which is where the real computation now lives. Keeping it there is the
+    # whole fix: the key then counts exactly what the line draws.
+    # Bands match risk_level_for_score() at app.py:405.
+
+    # The trend chart buckets follow the window. It was hardcoded to 7 days,
+    # so a 30-day selection would have drawn a 7-day chart under a 30-day
+    # heading -- the same "label and data disagree" bug as the Top 5 one above.
+    # 'Last Scan' is measured from the data for the same reason: the Threat
+    # Console already derives its span that way, and two pages resolving the
+    # same window differently is how these two drifted apart in the first place.
+    today_tz_str = format_user_tz(datetime.utcnow(), '%Y-%m-%d')
+    today_tz_dt = datetime.strptime(today_tz_str, '%Y-%m-%d')
+    if window == 'scan':
+        n_days = _scan_span_days(recent, today_tz_dt)
+    else:
+        n_days = win['days']
+    dates = [(today_tz_dt - timedelta(days=n_days - 1 - i)).strftime('%Y-%m-%d')
+             for i in range(n_days)]
+    daily_risk = {d: {'total': 0, 'count': 0} for d in dates}
+    for e in recent:
+        if e.date:
+            dk = format_user_tz(e.date, '%Y-%m-%d')
+            if dk in daily_risk:
+                daily_risk[dk]['total'] += e.risk_score
+                daily_risk[dk]['count'] += 1
+    risk_trend_values = [round(daily_risk[d]['total'] / daily_risk[d]['count'], 1)
+                         if daily_risk[d]['count'] > 0 else 0 for d in dates]
+
+    # Risk band counts, counted over the SAME daily averages the line above
+    # plots -- not over individual emails.
+    #
+    # This was the source of a legend that contradicted its own chart. The old
+    # code summed per-email risk_score, so a window could read "Medium (41-69)
+    # 2" while the plotted line never once left the Low band. Real case, the
+    # 7-day window: one email scored 47 and another 46, both inside 41-69, but
+    # those two sat in days of 5 and 3 emails whose averages were 27.0 and 21.0.
+    # The line was right and the key was wrong, because they were counting
+    # different units.
+    #
+    # Deriving both from risk_trend_values is the actual fix: there is now one
+    # array, and the key cannot drift from the line no matter how the bucketing
+    # changes. Days with no mail plot as 0 and are therefore counted as Low,
+    # which is what the chart already shows -- no separate empty-day rule.
+    risk_band_counts = {
+        'low': sum(1 for v in risk_trend_values if 0 <= v <= 40),
+        'medium': sum(1 for v in risk_trend_values if 41 <= v <= 69),
+        'high': sum(1 for v in risk_trend_values if 70 <= v <= 100),
+    }
+
+    # Volume over time, split by category -- the "how much mail, of what kind"
+    # question the two existing charts never answer (they show composition as a
+    # total and risk as a daily average).
+    #
+    # Built from the SAME per-day loop as the risk series above, so it is one
+    # pass over the windowed rows, not a second query, and the two charts always
+    # span exactly the same dates. Zero-count days are kept as 0 rather than
+    # dropped, matching the risk line's treatment.
+    #
+    # The ordering is the point: categories are emitted heaviest-first and
+    # Chart.js stacks the FIRST dataset at the bottom, so the dominant category
+    # sits on the baseline where it is easiest to read and the thin threat
+    # categories stack visibly on top instead of being buried mid-column.
+    #
+    # The keys are DISPLAY labels, not raw category keys, and that is load
+    # bearing. The template's CAT / CAT_META maps and the breakdown table are all
+    # keyed by display label ('Not Spam', not 'legitimate'), so keying the volume
+    # series by the raw key made every bar fall through to the '#888' fallback and
+    # every legend entry render a grey fa-circle. Same values, wrong key.
+    _vol = {d: {} for d in dates}
+    for e in recent:
+        if e.date:
+            dk = format_user_tz(e.date, '%Y-%m-%d')
+            if dk in _vol:
+                _vol[dk][e.category] = _vol[dk].get(e.category, 0) + 1
+    _vol_totals = {c: 0 for c in cat_counts}
+    for d in dates:
+        for c, n in _vol[d].items():
+            _vol_totals[c] = _vol_totals.get(c, 0) + n
+    # Sort on the raw totals, then translate, so the heaviest-first order is
+    # unaffected by the label change.
+    #
+    # The counts MUST be read with the raw key and the output key translated
+    # only at the end. Iterating the already-translated list here looks the part
+    # and silently yields all zeros -- `_vol` is keyed by raw category, so a
+    # display label finds nothing. That is exactly what happened the first time
+    # this was written: an empty chart with a plausible-looking legend.
+    _raw_order = sorted(_vol_totals, key=lambda c: (-_vol_totals[c], c))
+    _vol_order = [CATEGORY_DISPLAY_NAMES.get(c, c) for c in _raw_order]
+    volume_by_category = {
+        CATEGORY_DISPLAY_NAMES.get(c, c): [_vol[d].get(c, 0) for d in dates]
+        for c in _raw_order
+    }
+
+    raw_risk = cat_counts['phishing'] * 3 + cat_counts['malware'] * 3 + cat_counts['spam'] * 2 + high_urgency
+    max_possible = len(recent) * 3
+    risk_pct = round((raw_risk / max_possible * 100), 1) if max_possible > 0 else 0
+    rlevel = risk_level_for_score(risk_pct)
+
+    latest_update = max(e.updated_at for e in recent if e.updated_at)
+
+    # Coverage notice: a date window is a DISPLAY choice, not a scan command.
+    # Picking 30 days after a 7-day scan does not fetch more mail. If the account
+    # holds no mail older than the window's start, the 30-day view is showing
+    # whatever the 7-day scan collected under a 30-day heading -- say so rather
+    # than let the number pass as a 30-day measurement.
+    #
+    # Direction matters: the gap is when data starts AFTER the window opens
+    # (data_start > start), i.e. the beginning of the window is unbacked. Data
+    # reaching back FURTHER than the window is normal and must stay silent.
+    #
+    # data_start is the oldest email this account holds ANYWHERE, not the oldest
+    # inside `recent` -- `recent` is already filtered to date >= start, so
+    # comparing it against start was dead code that could never fire.
+    data_start = None
+    if window != 'scan':
+        data_start = (db.session.query(db.func.min(Email.date))
+                      .filter(Email.user_email == user_email,
+                              Email.date.isnot(None))
+                      .scalar())
+    else:
+        # The scan window's coverage IS the scan, so its oldest row is the floor.
+        data_start = min((e.date for e in recent if e.date), default=None)
+
+    coverage_notice = None
+    if start is not None and data_start is not None and data_start > start:
+        gap_days = (data_start - start).days
+        coverage_notice = (
+            'Analysis starts %s, so the first %d day%s of this %s window %s no '
+            'analysed mail. Run a %s scan to cover the full period.'
+            % (format_user_date(data_start), gap_days,
+               '' if gap_days == 1 else 's', win['label'].lower(),
+               'has' if gap_days == 1 else 'have',
+               win['label'].lower()))
+
+    payload = {
+        'total_count': len(recent), 'avg_urgency': avg_urgency,
+        'high_urgency_count': high_urgency,
+        'category_counts': sort_category_counts(cat_counts),
+        # Canonical tie-break order, so the client can reproduce this sort
+        # exactly instead of relying on JSON key order.
+        'category_order': CATEGORIES_ALL,
+        'top_5_high_urgency': top5_data,
+        'top_urgency_window_label': win['label'],
+        'chart_labels': CHART_LABELS_ALT,
+        'chart_data': chart_data_from_counts(cat_counts, CHART_LABELS_ALT),
+        'risk_percentage': round(risk_pct, 1), 'risk_level': rlevel,
+        # Threat count, matching what the Threat Console reports, so "how many
+        # threats" has one answer in the app. The percentage above is the single
+        # risk figure -- the Threat Console's old second percentage is gone.
+        'threats_found': (cat_counts['phishing'] + cat_counts['malware']
+                          + cat_counts['spam']),
+        # "Safe" counts Not Spam ONLY. It previously added Newsletter, which made the
+        # card claim 17 safe when only 9 were genuinely Not Spam -- a newsletter
+        # is bulk mail someone subscribed to, not personal mail that arrived
+        # safely. Promotion was already excluded on the same reasoning.
+        'safe_count': cat_counts['legitimate'],
+        'safe_pct': (round(cat_counts['legitimate'] / len(recent) * 100, 1)
+                     if recent else 0.0),
+        'risk_trend_dates': dates, 'risk_trend_values': risk_trend_values,
+        'risk_band_counts': risk_band_counts,
+        # Volume series, heaviest category first (see the block that builds it).
+        'volume_dates': dates,
+        'volume_categories': _vol_order,
+        'volume_by_category': volume_by_category,
+        'last_scan_time': format_user_date(latest_update),
+        'last_scan_time_utc': latest_update.isoformat() + 'Z',
+        'scope_label': describe_scope(scan_scope),
+        'window': window,
+        'window_label': win['label'],
+        'covered_from': format_user_date(data_start) if data_start else None,
+        'coverage_notice': coverage_notice,
+    }
+    return payload, None
+
+
+def _empty_analytics_payload(window):
+    """A complete analytics payload describing a window that holds no mail.
+
+    Both routes used to answer an empty window by redirecting to the DEFAULT
+    window. That is worse than showing an empty page: the reader asked for
+    "Last 7 Days", was silently handed "Last Scan", and the numbers under the
+    heading were not the ones they selected. An empty window now renders as an
+    empty window -- same heading, same pill active, zeroed cards, and the page's
+    empty states explaining that nothing was analysed for that period.
+    """
+    win = ANALYTICS_WINDOWS[window]
+    cats = empty_category_counts()
+    return {
+        'total_count': 0, 'avg_urgency': 0, 'high_urgency_count': 0,
+        'category_counts': sort_category_counts(cats),
+        'category_order': CATEGORIES_ALL,
+        'top_5_high_urgency': [], 'top_urgency_window_label': win['label'],
+        'chart_labels': CHART_LABELS_ALT,
+        'chart_data': chart_data_from_counts(cats, CHART_LABELS_ALT),
+        'risk_percentage': 0.0, 'risk_level': 'Low',
+        'threats_found': 0, 'safe_count': 0, 'safe_pct': 0.0,
+        'risk_trend_dates': [], 'risk_trend_values': [],
+        'risk_band_counts': {'low': 0, 'medium': 0, 'high': 0},
+        # Volume series has no rows to place, so it is empty rather than a run
+        # of zeroes -- the card shows its empty state instead of a flat baseline.
+        'volume_dates': [], 'volume_categories': [],
+        'volume_by_category': {},
+        'last_scan_time': '', 'last_scan_time_utc': '',
+        'scope_label': None, 'window': window, 'window_label': win['label'],
+        'covered_from': None,
+        'coverage_notice': None,
+    }
+
 @app.route('/analytics')
 @login_required
+
 def analytics():
     user_email = get_user_email()
     if not user_email:
         flash('Please log in to view analytics.', 'error')
         return redirect(url_for('login'))
 
-    try:
-        # Scoped to the scan the user just ran.
-        #
-        # This was `filter_by(user_email=...)` with no scan filter and a
-        # `.limit(50)`, so Analytics described an arbitrary 50 rows drawn from
-        # every scan ever run. On a 500-email scan it showed a slice of 50 and
-        # the totals disagreed with the Results page on the same data.
-        scan_id, scan_scope = resolve_scan(user_email)
-        if not scan_id:
-            flash('No analysis results found. Please run the analysis first.', 'info')
-            return redirect(url_for('dashboard'))
+    requested = request.args.get('w', DEFAULT_ANALYTICS_WINDOW)
+    if requested not in ANALYTICS_WINDOWS:
+        # Visible rather than silent: a typo'd or hand-edited URL should not
+        # quietly render the default window as if that were what was asked for.
+        flash("Unknown analytics window '%s'." % requested, 'error')
+        return redirect(url_for('analytics', w=DEFAULT_ANALYTICS_WINDOW))
 
-        recent = (Email.query.filter_by(user_email=user_email, scan_id=scan_id)
-                  .order_by(Email.updated_at.desc()).all())
-        if not recent:
-            flash('No analysis results found for this scan. Please run the analysis first.', 'info')
-            return redirect(url_for('dashboard'))
-
-        cat_counts = empty_category_counts()
-        for e in recent:
-            if e.category in cat_counts:
-                cat_counts[e.category] += 1
-
-        urgency_scores = [e.urgency_score for e in recent if e.urgency_score]
-        avg_urgency = round(sum(urgency_scores) / len(urgency_scores), 1) if urgency_scores else 0
-        high_urgency = sum(1 for e in recent if e.urgency_score and e.urgency_score >= 70)
-
-        # The Top 5 table carried a "Last 7 Days" badge but was built from the
-        # whole scan with no date filter, so it showed Aug and Sep rows under a
-        # 7-day label. The user asked for the badge to go, but deleting the label
-        # while leaving the data unscoped would just hide the bug, so the query
-        # is scoped to match what the card claims to show. If the 7-day window
-        # has nothing, it says so rather than silently falling back to the whole
-        # scan, which is what made the label wrong in the first place.
-        seven_ago_top = seven_days_ago_local()
-        recent_7d = [e for e in recent if e.date and e.date >= seven_ago_top]
-        top5_source = recent_7d if recent_7d else []
-        top5 = sorted([e for e in top5_source if e.urgency_score],
-                      key=lambda e: e.urgency_score, reverse=True)[:5]
-        top5_data = [{
-            'id': e.id, 'subject': e.subject, 'sender': e.sender,
-            'date': format_user_date(e.date), 'category': e.category,
-            'urgency_score': e.urgency_score or 0, 'urgency_level': e.urgency_level,
-            'date_utc': (e.date.isoformat() + 'Z') if e.date else '',
-        } for e in top5]
-
-        risk_low = sum(1 for e in recent if e.risk_score is not None and 0 <= e.risk_score <= 40)
-        risk_med = sum(1 for e in recent if e.risk_score is not None and 41 <= e.risk_score <= 60)
-        risk_high = sum(1 for e in recent if e.risk_score is not None and 61 <= e.risk_score <= 100)
-
-        seven_ago = seven_days_ago_local()
-        trend_emails = Email.query.filter(Email.user_email == user_email, Email.date >= seven_ago, Email.risk_score.isnot(None)).all()
-
-        today_tz_str = format_user_tz(datetime.utcnow(), '%Y-%m-%d')
-        today_tz_dt = datetime.strptime(today_tz_str, '%Y-%m-%d')
-        dates7 = [(today_tz_dt - timedelta(days=6-i)).strftime('%Y-%m-%d') for i in range(7)]
-        daily_risk = {d: {'total': 0, 'count': 0} for d in dates7}
-        for e in trend_emails:
-            if e.date:
-                dk = format_user_tz(e.date, '%Y-%m-%d')
-                if dk in daily_risk:
-                    daily_risk[dk]['total'] += e.risk_score
-                    daily_risk[dk]['count'] += 1
-        risk_trend_values = [round(daily_risk[d]['total'] / daily_risk[d]['count'], 1) if daily_risk[d]['count'] > 0 else 0 for d in dates7]
-
-        raw_risk = cat_counts['phishing'] * 3 + cat_counts['malware'] * 3 + cat_counts['spam'] * 2 + high_urgency
-        max_possible = len(recent) * 3
-        risk_pct = round((raw_risk / max_possible * 100), 1) if max_possible > 0 else 0
-        rlevel = risk_level_for_score(risk_pct)
-        rcolor = risk_badge_color(rlevel)
-
-        latest_update = max(e.updated_at for e in recent if e.updated_at)
-
-        data = {
-            'total_count': len(recent), 'avg_urgency': avg_urgency, 'high_urgency_count': high_urgency,
-            'category_counts': dict(sorted(cat_counts.items(), key=lambda x: x[1], reverse=True)),
-            'top_5_high_urgency': top5_data,
-        # Dynamic so the card header can state the real window instead of
-        # asserting "Last 7 Days" unconditionally.
-        'top_urgency_window_label': ('Last 7 Days' if recent_7d
-                                     else 'No emails in the last 7 days'),
-            'chart_labels': CHART_LABELS_ALT, 'chart_data': chart_data_from_counts(cat_counts, CHART_LABELS_ALT),
-            'risk_percentage': int(risk_pct), 'risk_level': rlevel, 'risk_badge_color': rcolor,
-            'risk_distribution': {'Low': risk_low, 'Medium': risk_med, 'High': risk_high},
-            'risk_trend_dates': dates7, 'risk_trend_values': risk_trend_values,
-            'last_scan_time': format_user_date(latest_update),
-            'last_scan_time_utc': latest_update.isoformat() + 'Z',
-            # Shown beside the Analytics heading so the numbers are attributable
-            # to a known window instead of floating free.
-            'scope_label': describe_scope(session.get('scan_scope')),
-        }
-        resp = make_response(render_template('analytics.html', analytics=data))
-        resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
-        return resp
-    except Exception as e:
-        flash(f'Error loading analytics: {e}', 'error')
+    data, err = _build_analytics_payload(user_email, requested)
+    if err == 'no_scan':
+        flash('No analysis results found. Please run the analysis first.', 'info')
         return redirect(url_for('dashboard'))
+    if err == 'no_data':
+        # Render the requested window as empty rather than redirecting to the
+        # default -- see _empty_analytics_payload for why.
+        data = _empty_analytics_payload(requested)
+
+    resp = make_response(render_template('analytics.html', analytics=data,
+                                         analytics_windows=ANALYTICS_WINDOWS))
+    resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+    return resp
+
+
+@app.route('/analytics-fragment')
+@login_required
+def analytics_fragment():
+    """The Analytics numbers and chart series, as JSON, for one window.
+
+    Same reason as results_fragment: changing the window used to be a full page
+    navigation. The client fetches this and swaps the cards and charts in place.
+    The buttons remain real hrefs underneath, so if fetch() is blocked or this
+    route fails the browser navigates normally and the page still works.
+
+    JSON rather than HTML so the client never parses anything; every value the
+    template renders is either a number, a string, or a list of those.
+    """
+    user_email = get_user_email()
+    if not user_email:
+        return jsonify({'error': 'not_authenticated'}), 401
+
+    window = request.args.get('w', DEFAULT_ANALYTICS_WINDOW)
+    if window not in ANALYTICS_WINDOWS:
+        return jsonify({'error': 'unknown_window'}), 400
+
+    data, err = _build_analytics_payload(user_email, window)
+    if err == 'no_scan':
+        return jsonify({'error': 'no_scan'}), 409
+    if err == 'no_data':
+        return jsonify({'error': 'no_data',
+                        'window_label': ANALYTICS_WINDOWS[window]['label']}), 409
+
+    return jsonify(data)
 
 
 # ── Threat Console ─────────────────────────────────────────────────────────────
 
 @app.route('/admin/threat-console')
 @login_required
+def threat_console_legacy():
+    """Old address for the threat console, kept so bookmarks do not 404.
+
+    Deliberately a redirect rather than a second rule on the view itself: with
+    two @app.route lines on one function, url_for() resolves to whichever rule
+    registered first, which is the admin path -- so the nav link would keep
+    pointing at /admin and the rename would never take effect.
+    """
+    return redirect(url_for('threat_console'))
+
+
+# ── Threat Console ─────────────────────────────────────────────────────────────
+#
+# Scope split with Inbox Analytics:
+#   Inbox Analytics  -> "what is in my inbox?"   all six categories
+#   Threat Console   -> "what tried to get in?"  phishing / malware / spam only
+#
+# Neither page now draws the same chart, and "risk" is computed in exactly one
+# place (Inbox Analytics). This page deliberately reports COUNTS rather than a
+# percentage: a risk rate over a threat-free denominator reads 0% whether the
+# user received 94 emails or 3, so it carries no information here.
+
+THREAT_TREND_SERIES = ('Phishing', 'Malware', 'Spam')
+THREAT_SEVERITY_BANDS = ('70-100', '41-69', '0-40')
+
+
+def _scan_span_days(rows, today):
+    """How many days the 'Last Scan' axis must cover to hold the scanned mail.
+
+    'Last Scan' has no fixed length: it covers whatever the scan returned. Both
+    pages used to hardcode 7 here, so a scan holding an older threat drew EMPTY
+    charts directly above a table listing that same threat -- count and charts
+    disagreeing, which is the exact defect this split was meant to remove.
+
+    Derived from the rows so the axis always contains every row the page counts.
+    Deliberately UNCAPPED. An earlier revision clamped this to 90 days to keep
+    the chart readable, which reintroduced the same disagreement in the other
+    direction: a 150-day scan reported 3 threats while the charts plotted 1,
+    because two threats predated the clamp. Readability is handled in the chart
+    options (maxTicksLimit hides labels, not data); silently dropping data to
+    make an axis prettier is not a trade worth making.
+
+    The axis is empty-data-cheap -- a key with a zero count per day -- so a long
+    span costs a little memory and nothing else.
+    """
+    stamped = [format_user_tz(r.date, '%Y-%m-%d') for r in rows if r.date]
+    if not stamped:
+        return 7
+    try:
+        oldest = datetime.strptime(min(stamped), '%Y-%m-%d')
+    except ValueError:
+        return 7
+    return max(7, (today - oldest).days + 1)
+
+
+def _threat_date_axis(start, span):
+    """Day keys for the trend charts, oldest first.
+
+    `span` is resolved by the caller -- see _scan_span_days for why 'Last Scan'
+    cannot use a fixed number of days.
+    """
+    today = datetime.strptime(format_user_tz(datetime.utcnow(), '%Y-%m-%d'),
+                              '%Y-%m-%d')
+    span = span or 7
+    return [(today - timedelta(days=span - 1 - i)).strftime('%Y-%m-%d')
+            for i in range(span)]
+
+
+def _build_threat_payload(user_email, window):
+    """Threat Console data for one window. Returns (payload, error).
+
+    error is None, 'no_scan' (nothing analysed at all) or 'no_data' (the chosen
+    window holds nothing).
+
+    Windowing mirrors _build_analytics_payload exactly -- same vocabulary, same
+    dedupe by Email.id, same coverage rule -- so the two pages cannot drift the
+    way their two risk formulas already had.
+    """
+    if window not in WINDOW_KINDS:
+        window = DEFAULT_WINDOW
+    win = ANALYTICS_WINDOWS[window]
+    start = window_start_local(window)
+
+    if window == 'scan':
+        scan_id, scan_scope = resolve_scan(user_email)
+        if not scan_id:
+            return None, 'no_scan'
+        rows = Email.query.filter_by(user_email=user_email, scan_id=scan_id).all()
+    else:
+        scan_scope = None
+        rows = (Email.query
+                .filter(Email.user_email == user_email,
+                        Email.date.isnot(None),
+                        Email.date >= start)
+                .order_by(Email.updated_at.desc()).all())
+
+    # The same Gmail message can be stored under more than one scan_id once the
+    # user re-scans; dedupe on the freshest row or a date window would count it
+    # twice.
+    deduped = {}
+    for e in rows:
+        deduped.setdefault(e.id, e)
+    rows = list(deduped.values())
+
+    if not rows:
+        return None, 'no_data'
+
+    # Only threats reach this page. The old route showed every category here,
+    # which meant a page titled "Threat Console" listed newsletters.
+    threats = [e for e in rows if e.category in THREAT_CATEGORIES]
+
+    counts = {c: 0 for c in THREAT_CATEGORIES}
+    for e in threats:
+        counts[e.category] += 1
+    total_threats = len(threats)
+
+    # Threat counts per day. The scan window has no fixed length, so its span is
+    # measured from the data -- otherwise a threat older than 7 days would be
+    # counted in the KPI and the table but missing from both charts.
+    today = datetime.strptime(format_user_tz(datetime.utcnow(), '%Y-%m-%d'),
+                              '%Y-%m-%d')
+    span = win['days'] or _scan_span_days(rows, today)
+    axis = _threat_date_axis(start, span)
+    per_day = {d: {c: 0 for c in THREAT_CATEGORIES} for d in axis}
+    for e in threats:
+        if not e.date:
+            continue
+        dk = format_user_tz(e.date, '%Y-%m-%d')
+        if dk in per_day:
+            per_day[dk][e.category] += 1
+
+    trend_data = {
+        'Phishing': [per_day[d]['phishing'] for d in axis],
+        'Malware': [per_day[d]['malware'] for d in axis],
+        'Spam': [per_day[d]['spam'] for d in axis],
+    }
+
+    # Severity bands over the same axis. Bands match risk_level_for_score():
+    # High 70-100, Medium 41-69, Low 0-40.
+    sev = {d: {b: 0 for b in THREAT_SEVERITY_BANDS} for d in axis}
+    for e in threats:
+        if not e.date or e.risk_score is None:
+            continue
+        dk = format_user_tz(e.date, '%Y-%m-%d')
+        if dk not in sev:
+            continue
+        band = ('0-40' if e.risk_score <= 40
+                else '41-69' if e.risk_score <= 69 else '70-100')
+        sev[dk][band] += 1
+    severity_data = {b: [sev[d][b] for d in axis] for b in THREAT_SEVERITY_BANDS}
+
+    # Highest risk first, not merely most recent: a three-day-old phishing email
+    # is more worth a user's attention than today's newsletter, and this list is
+    # the page's call to action.
+    ranked = sorted(threats,
+                    key=lambda e: (-(e.risk_score or 0),
+                                   e.date if e.date else datetime.min),
+                    reverse=False)[:30]
+    ranked = [e for e in ranked if e.date is not None] or threats[:30]
+    timeline = [{
+        'id': e.id,
+        'subject': ((e.subject or '')[:40]
+                    + ('...' if e.subject and len(e.subject) > 40 else '')),
+        'sender': ((e.sender or '')[:30]
+                   + ('...' if e.sender and len(e.sender) > 30 else '')),
+        'category': e.category,
+        # Per-category glyph and colour from the app's own maps, so the TYPE
+        # column shows a skull for Phishing and a virus for Malware instead of
+        # one generic tag for everything -- and matches the legend and the KPI
+        # tile for the same category.
+        'category_icon': CATEGORY_ICONS.get(e.category, 'fa-circle'),
+        'category_color': CATEGORY_HEX.get(e.category, '#888888'),
+        'risk_score': e.risk_score or 0,
+        'risk_level': e.risk_level,
+        'urgency_level': e.urgency_level,
+        'received_at': format_user_date(e.date),
+        'received_at_relative': relative_time(e.date),
+    } for e in ranked]
+
+    # Coverage: warn when the window opens before the account holds any mail at
+    # all, so a 30-day selection over 7 days of data is not read as a 30-day
+    # measurement. Same direction as Inbox Analytics (data must start AFTER the
+    # window opens for this to mean anything).
+    data_start = None
+    if window != 'scan':
+        data_start = (db.session.query(db.func.min(Email.date))
+                      .filter(Email.user_email == user_email,
+                              Email.date.isnot(None))
+                      .scalar())
+    else:
+        data_start = min((e.date for e in rows if e.date), default=None)
+
+    coverage_notice = None
+    if start is not None and data_start is not None and data_start > start:
+        gap = (data_start - start).days
+        coverage_notice = (
+            'No analysed mail before %s, so the first %d day%s of this %s window '
+            '%s no data. Run a %s scan to cover the full period.'
+            % (format_user_date(data_start), gap,
+               '' if gap == 1 else 's', win['label'].lower(),
+               'has' if gap == 1 else 'have', win['label'].lower()))
+
+    latest = max((e.updated_at for e in rows if e.updated_at), default=None)
+
+    payload = {
+        'total_threats': total_threats,
+        'total_phishing': counts['phishing'],
+        'total_malware': counts['malware'],
+        'total_spam': counts['spam'],
+        'emails_in_window': len(rows),
+        'trend_dates': axis,
+        'trend_data': trend_data,
+        'trend_series': list(THREAT_TREND_SERIES),
+        'severity_dates': axis,
+        'severity_data': severity_data,
+        'severity_bands': list(THREAT_SEVERITY_BANDS),
+        'threat_timeline': timeline,
+        'window': window,
+        'window_label': win['label'],
+        'scope_label': describe_scope(scan_scope),
+        'coverage_notice': coverage_notice,
+        'covered_from': format_user_date(data_start) if data_start else None,
+        'last_scan_time': format_user_date(latest) if latest else 'N/A',
+        'last_scan_time_utc': latest.isoformat() + 'Z' if latest else None,
+    }
+    return payload, None
+
+
+def _empty_threat_payload(window):
+    """A complete threat payload for a window that contains no mail at all.
+
+    The zero-threat case (a window full of mail, none of it threatening) is a
+    DIFFERENT state and still returns a real payload with a populated axis --
+    it has genuine data to show. This one is for a window with nothing in it.
+
+    Rendered rather than redirected, so the reader keeps the window they asked
+    for and gets an explanation instead of a silent switch to another period.
+    """
+    win = ANALYTICS_WINDOWS[window]
+    return {
+        'total_threats': 0, 'total_phishing': 0, 'total_malware': 0,
+        'total_spam': 0, 'emails_in_window': 0,
+        'trend_dates': [], 'trend_data': {},
+        'trend_series': list(THREAT_TREND_SERIES),
+        'severity_dates': [], 'severity_data': {},
+        'severity_bands': list(THREAT_SEVERITY_BANDS),
+        'threat_timeline': [],
+        'window': window, 'window_label': win['label'],
+        'scope_label': None, 'coverage_notice': None, 'covered_from': None,
+        'last_scan_time': 'N/A', 'last_scan_time_utc': None,
+    }
+
+
+@app.route('/threat-console')
+@login_required
 def threat_console():
+    # There is no admin role in this app. This page was always scoped to the
+    # signed-in user by the filter_by below; only the /admin/ prefix implied
+    # otherwise. Canonical address is /threat-console.
     user_email = get_user_email()
     if not user_email:
-        flash('Session expired. Please login again.', 'error')
+        flash('Session expired. Please login first.', 'error')
         return redirect(url_for('login'))
 
+    window = request.args.get('w', DEFAULT_WINDOW)
+    if window not in WINDOW_KINDS:
+        flash("Unknown period '%s'. Showing the last scan." % window, 'error')
+        return redirect(url_for('threat_console', w=DEFAULT_WINDOW))
+
     try:
-        seven_ago = seven_days_ago_local()
+        data, err = _build_threat_payload(user_email, window)
+        if err == 'no_scan':
+            flash('No analysis results found. Please run the analysis first.',
+                  'error')
+            return redirect(url_for('dashboard'))
+        if err == 'no_data':
+            # Render the requested window as empty. This branch used to re-call
+            # _build_threat_payload, get (None, 'no_data') straight back, and so
+            # always fell through to a redirect to the default window -- meaning
+            # asking for a quiet period showed a different period's threats.
+            data = _empty_threat_payload(window)
 
-        today_tz_str = format_user_tz(datetime.utcnow(), '%Y-%m-%d')
-        today_tz_dt = datetime.strptime(today_tz_str, '%Y-%m-%d')
-        dates7 = [(today_tz_dt - timedelta(days=6-i)).strftime('%Y-%m-%d') for i in range(7)]
-
-        emails_7d = Email.query.filter(Email.user_email == user_email, Email.date >= seven_ago, Email.risk_score.isnot(None)).order_by(Email.date.desc()).all()
-        total_emails = len(emails_7d)
-
-        cat_counts = empty_category_counts()
-        total_phish = total_mal = 0
-        for e in emails_7d:
-            if e.category in cat_counts:
-                cat_counts[e.category] += 1
-                if e.category == 'phishing':
-                    total_phish += 1
-                elif e.category == 'malware':
-                    total_mal += 1
-
-        high_risk = sum(1 for e in emails_7d if e.risk_score and e.risk_score >= 61)
-        high_risk_pct = round((high_risk / total_emails * 100), 1) if total_emails > 0 else 0
-
-        activity = sorted(emails_7d, key=lambda e: e.date if e.date else datetime.min, reverse=True)[:30]
-        timeline = [{'id': e.id, 'subject': (e.subject or '')[:40] + ('...' if e.subject and len(e.subject) > 40 else ''), 'sender': (e.sender or '')[:30] + ('...' if e.sender and len(e.sender) > 30 else ''), 'category': e.category, 'risk_score': e.risk_score or 0, 'risk_level': e.risk_level, 'urgency_level': e.urgency_level, 'received_at': format_user_date(e.date), 'received_at_relative': relative_time(e.date)} for e in activity]
-
-        risk_dist = {d: {'0-40': 0, '41-60': 0, '61-100': 0} for d in dates7}
-        for e in emails_7d:
-            dk = format_user_tz(e.date, '%Y-%m-%d') if e.date else None
-            if dk in risk_dist and e.risk_score is not None:
-                bucket = '0-40' if e.risk_score <= 40 else ('41-60' if e.risk_score <= 60 else '61-100')
-                risk_dist[dk][bucket] += 1
-        risk_dist_dates = sorted(risk_dist.keys())
-        risk_dist_data = {k: [risk_dist[d][k] for d in risk_dist_dates] for k in ['0-40', '41-60', '61-100']}
-
-        urg_trend = {d: {'High': 0, 'Medium': 0, 'Low': 0} for d in dates7}
-        for e in emails_7d:
-            dk = format_user_tz(e.date, '%Y-%m-%d') if e.date else None
-            if dk in urg_trend and e.urgency_level in urg_trend[dk]:
-                urg_trend[dk][e.urgency_level] += 1
-        urg_dates = sorted(urg_trend.keys())
-        urg_data = {k: [urg_trend[d][k] for d in urg_dates] for k in ['High', 'Medium', 'Low']}
-
-        cat_trend = {d: {c: 0 for c in CATEGORIES_ALL} for d in dates7}
-        for e in emails_7d:
-            dk = format_user_tz(e.date, '%Y-%m-%d') if e.date else None
-            if dk in cat_trend and e.category in cat_trend[dk]:
-                cat_trend[dk][e.category] += 1
-        cat_dates = sorted(cat_trend.keys())
-        cat_trend_data = {c: [cat_trend[d][c] for d in cat_dates] for c in CATEGORIES_ALL}
-
-        threat_data = {
-            'total_emails': total_emails, 'total_phishing': total_phish, 'total_malware': total_mal,
-            'high_risk_percentage': high_risk_pct,
-            'chart_labels': CHART_LABELS, 'chart_data': chart_data_from_counts(cat_counts),
-            'activity_timeline': timeline,
-            'category_trend_dates': cat_dates, 'category_trend_data': cat_trend_data,
-            'urgency_trend_dates': urg_dates, 'urgency_trend_data': urg_data,
-            'risk_dist_dates': risk_dist_dates, 'risk_dist_data': risk_dist_data,
-        }
-        resp = make_response(render_template('threat_console.html', threat_data=threat_data))
+        resp = make_response(render_template(
+            'threat_console.html',
+            threat_data=data,
+            threat_windows=ANALYTICS_WINDOWS,
+            window_kinds=sorted(WINDOW_KINDS)))
         resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
         return resp
     except Exception as e:
         flash(f'Error loading threat console: {e}', 'error')
         return redirect(url_for('dashboard'))
+
+
+@app.route('/threat-console-fragment')
+@login_required
+def threat_console_fragment():
+    """Threat Console numbers and chart series as JSON, for the window swap.
+
+    Same contract as /analytics-fragment: one payload builder serves both the
+    full page and this route, so the two cannot disagree.
+    """
+    user_email = get_user_email()
+    if not user_email:
+        return jsonify({'error': 'not_authenticated'}), 401
+
+    window = request.args.get('w', DEFAULT_WINDOW)
+    if window not in WINDOW_KINDS:
+        return jsonify({'error': 'unknown_window'}), 400
+
+    data, err = _build_threat_payload(user_email, window)
+    if err:
+        return jsonify({'error': err,
+                        'window_label': ANALYTICS_WINDOWS[window]['label']}), 409
+    return jsonify(data)
+
+
 
 
 # ── Results Page ───────────────────────────────────────────────────────────────
@@ -2005,108 +2809,6 @@ def analyze_text():
         return jsonify({'error': 'Analysis failed'}), 500
 
 
-# ── EXPERIMENT: Laya-only Test Text ──────────────────────────────────────
-# The dashboard Test Text modal posts here instead of /api/analyze_text, so
-# the modal measures Laya on its own. RoBERTa + ensemble still serve
-# /api/analyze_text, Start Analysis and the inbox scan, untouched.
-#
-# There is deliberately NO fallback to /api/analyze_text when Laya is down.
-# The card is labelled Laya; answering it with RoBERTa would be a false
-# attribution, and this experiment exists precisely to see Laya's real
-# behaviour rather than a blend of it with something else. A 503 is the
-# honest answer.
-#
-# Revert point: commit 4d5cc8d. Deleting this route, the import above, and
-# utils/laya_client.py, and pointing the modal back at /api/analyze_text,
-# restores the previous behaviour exactly.
-@app.route('/api/laya_text', methods=['POST'])
-@login_required
-@rate_limit(max_req=10, window=60)
-def laya_text():
-    if not request.is_json:
-        return jsonify({'error': 'Content-Type must be application/json'}), 415
-    data = request.get_json()
-    if not data:
-        return jsonify({'error': 'Invalid JSON data'}), 400
-    text = (data.get('text', '') or '').strip()
-    if not text:
-        return jsonify({'error': 'No text provided'}), 400
-    if len(text) > MAX_INPUT_LENGTH:
-        return jsonify({'error': f'Text too long. Maximum {MAX_INPUT_LENGTH} characters.'}), 400
-
-    # Same guard as /api/analyze_text, and for the same reason. Laya has not
-    # been measured against the symbol-only inputs that made RoBERTa call
-    # '$%^&*()' malware at 93%, but a decision model handed no readable text
-    # has nothing to score on, so the guard stands on its own logic.
-    letter_count = sum(1 for ch in text if ch.isalpha())
-    word_count = len(text.split())
-
-    if letter_count <= MIN_LETTERS_TO_JUDGE:
-        return jsonify({
-            'judgeable': False,
-            'letter_count': letter_count,
-            'word_count': word_count,
-            'message': 'Not enough text to analyse',
-            'detail': (
-                'That was %d letter%s and %d word%s. Paste a few sentences '
-                'of the email and we will check it.'
-                % (letter_count, '' if letter_count == 1 else 's',
-                   word_count, '' if word_count == 1 else 's')
-            ),
-        })
-
-    start = datetime.now()
-    result = laya_analyze(body=text)
-
-    if result is None:
-        # The client already logged the cause. Do not leak the internal URL
-        # into the response, but do name the model so the user is not left
-        # wondering why the other button still works.
-        return jsonify({
-            'error': 'Laya is not available right now.',
-            'detail': 'Start Ollaya on port 11435 and try again.',
-        }), 503
-
-    category = result['category']
-    probs = result['category_probabilities']
-    confidence = result['category_confidence']
-
-    # Display metadata comes from the existing predictor tables so there is
-    # one source of truth for icons, colours and descriptions. That is a
-    # lookup, not inference -- no model is loaded to produce it, and the
-    # RoBERTa artefacts are not consulted for the verdict.
-    category_info = predictor.get_category_info(category)
-
-    # Same helper the Laya branch of Predictor uses, so the same email carries
-    # the same risk score whether it arrived via this route or via a scan.
-    risk_score = risk_from_confidence(category, confidence)
-    risk_level = predictor.get_risk_level(risk_score, category)
-
-    note = None
-    if letter_count <= SHORT_INPUT_LETTERS:
-        note = ('Only %d word%s and %d letters. That is a very short piece '
-                'of text, so treat this result with some care.'
-                % (word_count, '' if word_count == 1 else 's', letter_count))
-
-    return jsonify({
-        'judgeable': True,
-        'engine': 'laya',
-        'letter_count': letter_count,
-        'word_count': word_count,
-        'note': note,
-        'category': category,
-        'category_info': category_info,
-        'is_spam': category != 'legitimate',
-        'risk_score': risk_score,
-        'risk_level': risk_level,
-        'confidence': confidence * 100,
-        'probabilities': {k: v * 100 for k, v in probs.items()},
-        'spam_probability': confidence * 100 if category != 'legitimate' else max(0, 100 - confidence * 100),
-        'analysis_time': round((datetime.now() - start).total_seconds(), 2),
-        'laya_latency_ms': result['latency_ms'],
-    })
-
-
 @app.route('/bulk_analyze', methods=['GET', 'POST'])
 @login_required
 @rate_limit(max_req=5, window=60)
@@ -2303,7 +3005,9 @@ def view_email(email_id):
         else:
             ai_exp = generate_ai_explanation(
                 email_data.get('subject', ''), email_data.get('body_text', email_data.get('snippet', '')),
-                analysis.get('category', 'unknown'), analysis.get('confidence', 0.0)
+                analysis.get('category', 'unknown'), analysis.get('confidence', 0.0),
+                sender=full.get('sender_display') or record.sender or '',
+                variant_key=str(record.id)
             )
             if ai_exp:
                 record.ai_explanation = ai_exp

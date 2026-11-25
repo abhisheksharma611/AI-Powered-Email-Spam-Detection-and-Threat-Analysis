@@ -147,19 +147,49 @@ def cap_for_model(text, max_words=MODEL_INPUT_MAX_WORDS):
     return ' '.join(words[:max_words])
 
 
-def prepare_for_model(text, max_words=MODEL_INPUT_MAX_WORDS):
+def prepare_for_model(text, max_words=MODEL_INPUT_MAX_WORDS, *, sender=None):
     """The one function that turns a raw body into classifier input.
 
     Strip the boilerplate tail, then cap. Order matters: the footer is the part
     that survives a truncation, so cutting it first is what makes the cap keep
     the message body instead.
 
-    Module-level, and shared with models/roberta_train.py and models/evaluate.py,
-    because a train/serve asymmetry here is silent: the model is trained on one
-    string shape and asked to classify another, and nothing raises. Both scripts
-    therefore call THIS function rather than reading the CSV raw.
+    `sender` is keyword-only and deliberately placed AFTER max_words: callers in
+    roberta_train.py and evaluate.py pass max_words positionally as the second
+    argument, so inserting a sender parameter there would silently reinterpret
+    their word budget as an email address and nothing would raise.
+
+    The sender is prepended AFTER the cap, so it does not eat the body budget --
+    the cap still keeps max_words of actual message. Both branches of the
+    ensemble read the same string, because both are handed this output.
     """
-    return cap_for_model(GmailClient._strip_footer(text or ''), max_words)
+    body = cap_for_model(GmailClient._strip_footer(text or ''), max_words)
+    s = normalise_sender(sender)
+    if not s:
+        return body
+    return '%s%s %s' % (SENDER_MARKER, s, body)
+
+
+# Literal prefix on the sender. Chosen because RoBERTa's BPE keeps "from" and
+# "sender" as single tokens and the colon survives tokenisation, so the model
+# can attend to the address as a distinct field rather than as body prose.
+SENDER_MARKER = 'sender:'
+
+
+def normalise_sender(sender):
+    """Reduce an address to the part the model should learn from.
+
+    The local part is dropped. It carries no generalisable signal: 'no-reply',
+    'alerts' and 'billing' are prefixes chosen by whoever configured the sender,
+    and keeping them would let the model learn incidental conventions instead of
+    the domain, which is the part that actually predicts anything.
+
+    Lowercased, because Gmail treats local parts case-insensitively in practice
+    and mixed case would otherwise split one sender into several features.
+    """
+    if not sender or '@' not in str(sender):
+        return ''
+    return str(sender).rsplit('@', 1)[-1].strip().lower()
 
 
 class GmailClient:
@@ -410,14 +440,62 @@ class GmailClient:
                 'body': body or '',
                 'snippet': snippet or '',
                 'thread_id': message.get('threadId', ''),
-                'label_ids': message.get('labelIds', [])
+                'label_ids': message.get('labelIds', []),
+                # Kept so local header checks can read Authentication-Results
+                # and Received without a second Gmail round trip.
+                'headers': headers,
+                # References only. Bytes are fetched separately and only when
+                # attachment scanning is enabled for the scan.
+                'attachments': self._attachment_refs(message['payload']),
             }
-            
+
             return email_data
         except Exception as e:
             print(f"Error processing message response: {str(e)}")
             return None
-    
+
+    @staticmethod
+    def _attachment_refs(payload):
+        """Filename/ID pairs for supported text attachments, capped at five.
+
+        shortcut: bytes are not fetched during the list scan, so attachment
+        signals stay off unless SCAN_ATTACHMENTS is enabled; upgrade when a
+        full-body pipeline exists.
+        """
+        refs = []
+
+        def walk(parts):
+            for part in parts:
+                if 'parts' in part:
+                    walk(part['parts'])
+                    continue
+                body = part.get('body') or {}
+                attachment_id = body.get('attachmentId')
+                filename = part.get('filename') or ''
+                if not attachment_id or not filename:
+                    continue
+                lower = filename.lower()
+                if not lower.endswith(('.pdf', '.docx', '.txt')):
+                    continue
+                if len(refs) == 5:
+                    return
+                refs.append({'filename': filename, 'attachmentId': attachment_id,
+                             'size': int(body.get('size') or 0)})
+
+        walk((payload or {}).get('parts') or [])
+        return refs
+
+    def get_attachment(self, message_id, attachment_id):
+        """Fetch one attachment's bytes. Failure returns None, never raises."""
+        try:
+            data = self.service.users().messages().attachments().get(
+                userId='me', id=message_id, attachmentId=attachment_id
+            ).execute().get('data')
+            return base64.urlsafe_b64decode(data) if data else None
+        except Exception as e:
+            print(f"Error fetching attachment {attachment_id}: {e}")
+            return None
+
     def get_email_content(self, message_id):
         """Get content of a specific email"""
         try:
