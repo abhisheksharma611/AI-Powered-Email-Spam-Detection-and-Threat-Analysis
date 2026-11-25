@@ -58,8 +58,97 @@ def sanitize_email_html(html: str) -> str:
     cleaned = re.sub(r'javascript\s*:', '', cleaned, flags=re.IGNORECASE)
     # Remove vbscript: URLs
     cleaned = re.sub(r'vbscript\s*:', '', cleaned, flags=re.IGNORECASE)
-    
+
+    cleaned = _scrub_style_blocks(cleaned)
+    cleaned = park_remote_images(cleaned)
+
     return cleaned
+
+
+# <style> survives bleach only because it is in allowed_tags, and bleach is
+# called without a css_sanitizer -- so @import, url(javascript:) and
+# expression() pass straight through. Left alone, @import is a remote CSS
+# fetch: tracking, and a way to probe hosts the reader can reach but the
+# server cannot. Plain declarations (colours, fonts, layout) are kept, because
+# they are exactly what makes the email look like the one in Gmail.
+_STYLE_BLOCK_RE = re.compile(r'<style\b([^>]*)>(.*?)</style>',
+                             re.IGNORECASE | re.DOTALL)
+
+
+def _scrub_style_blocks(html: str) -> str:
+    """Strip the dangerous constructs from <style> blocks, keep the CSS."""
+    if not html:
+        return html
+
+    def scrub(match: "re.Match[str]") -> str:
+        css = match.group(2)
+        css = re.sub(r'@import\b[^;{}]*;?', '', css, flags=re.IGNORECASE)
+        css = re.sub(r'url\s*\(\s*["\']?\s*(?:javascript|vbscript)\s*:[^)]*\)',
+                     'none', css, flags=re.IGNORECASE)
+        css = re.sub(r'expression\s*\(', '(', css, flags=re.IGNORECASE)
+        css = re.sub(r'(-moz-binding|behaviou?r)\s*:[^;{}]*', '', css,
+                     flags=re.IGNORECASE)
+        attrs = re.sub(r'\son\w+=("|\')[^"\']*\1', '', match.group(1))
+        return f'<style{attrs}>{css}</style>'
+
+    return _STYLE_BLOCK_RE.sub(scrub, html)
+
+
+# 1x1 fully transparent GIF -- stands in for an image the reader has not
+# consented to load yet.
+_BLOCKED_IMG_SRC = (
+    'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
+)
+
+_IMG_TAG_RE = re.compile(r'<img\b([^>]*)>', re.IGNORECASE)
+_IMG_SRC_RE = re.compile(r'\ssrc\s*=\s*(["\'])(.*?)\1', re.IGNORECASE)
+
+
+def park_remote_images(html: str) -> str:
+    """Park remote <img> sources behind a data-gmail-src attribute.
+
+    Gmail does not load remote images until the reader clicks "Display images",
+    because a remote <img> is a tracking pixel: it discloses the reader's IP,
+    user agent and the fact that the message was opened, to the sender.
+
+    A remote src is replaced with a 1x1 transparent placeholder and the real
+    URL is parked in data-gmail-src (upgraded http -> https, which is what the
+    reader's browser would have to fetch anyway). Inline data: images are left
+    alone -- they come from the message itself and are not beacons.
+
+    Runs after bleach so the placeholder's data: URI is not stripped as an
+    unlisted protocol, and escapes the parked URL by hand since bleach has
+    already run.
+    """
+    if not html:
+        return html
+
+    def park(match: "re.Match[str]") -> str:
+        attrs = match.group(1)
+        src = _IMG_SRC_RE.search(attrs)
+        if not src:
+            return match.group(0)
+
+        url = src.group(2).strip()
+        if not re.match(r'^https?://', url, re.IGNORECASE):
+            return match.group(0)
+
+        upgraded = re.sub(r'^http://', 'https://', url, flags=re.IGNORECASE)
+        parked = (upgraded.replace('&', '&amp;').replace('"', '&quot;')
+                  .replace('<', '&lt;').replace('>', '&gt;'))
+
+        rest = _IMG_SRC_RE.sub('', attrs)
+        alt = '' if re.search(r'\salt\s*=', rest, re.IGNORECASE) else ' alt=""'
+        return (
+            '<img' + rest
+            + f' src="{_BLOCKED_IMG_SRC}"'
+            + f' data-gmail-src="{parked}"'
+            + alt
+            + ' data-gmail-blocked="1"'
+            + ' style="max-width:100%;height:auto">'
+        )
+
+    return _IMG_TAG_RE.sub(park, html)
 
 
 # ============================================================================
@@ -270,8 +359,18 @@ def calculate_urgency_level(score: int) -> str:
     
     Returns:
         Urgency level: 'High', 'Medium', or 'Low'
+    High is >= 70, not >= 61.
+
+    There were three cutoffs for one concept: this function said 61, the
+    Analytics card hardcoded >= 70, and sender-reputation counted >= 70. An
+    email scoring 61-69 was therefore labelled High in some places and dropped
+    in others. 70 is the value most of the code already used and the one the UI
+    was written around, so it is now the single source.
+
+    Low/Medium keep the 40/41 boundary that risk_level_for_score uses, so the
+    two scales line up: High 70-100, Medium 41-69, Low 0-40.
     """
-    if score >= 61:
+    if score >= 70:
         return 'High'
     elif score >= 41:
         return 'Medium'
@@ -368,9 +467,14 @@ def extract_keywords_from_text(text: str, min_length: int = 4) -> list:
         return []
 
 
-def learn_keywords_from_email(subject: str, body: str, category: str, db_session, confidence: float = 1.0) -> int:
+def learn_keywords_from_email(subject: str, body: str, category: str, db_session, confidence: float = 1.0, *, user_email: str) -> int:
     """
     Learn keywords from phishing or malware emails.
+    
+    user_email is keyword-only and required on purpose. An optional argument
+    would let a future caller omit it and silently fall back to reading or
+    writing every account's vocabulary, which is the exact leak this scoping
+    removes.
     
     When an email is classified as phishing or malware, extract meaningful
     words from subject + body and store them in the LearnedKeyword table.
@@ -420,7 +524,7 @@ def learn_keywords_from_email(subject: str, body: str, category: str, db_session
         for keyword in keywords:
             # Get or create the keyword entry
             existing_keyword = db_session.query(LearnedKeyword).filter_by(
-                keyword=keyword
+                keyword=keyword, user_email=user_email
             ).first()
             
             if existing_keyword:
@@ -440,7 +544,8 @@ def learn_keywords_from_email(subject: str, body: str, category: str, db_session
                     keyword=keyword,
                     category=category,
                     frequency=1,
-                    weight=5
+                    weight=5,
+                    user_email=user_email
                 )
                 db_session.add(new_keyword)
             
@@ -506,9 +611,12 @@ NON_DISCRIMINATIVE_KEYWORDS = frozenset({
 })
 
 
-def apply_adaptive_keyword_boost(subject: str, body: str, risk_score: int, db_session) -> int:
+def apply_adaptive_keyword_boost(subject: str, body: str, risk_score: int, db_session, *, user_email: str) -> int:
     """
     Apply adaptive keyword boost to risk score based on learned keywords.
+    
+    Scoped to one account's vocabulary -- see learn_keywords_from_email for why
+    user_email is keyword-only and required.
     
     When analyzing any new email, check if it contains stored learned keywords
     from previous phishing/malware emails and add their weights to the risk score.
@@ -540,7 +648,8 @@ def apply_adaptive_keyword_boost(subject: str, body: str, risk_score: int, db_se
         # phishing/malware evidence poisoned every sender on earth.
         NON_DISCRIMINATIVE = NON_DISCRIMINATIVE_KEYWORDS
 
-        learned_keywords = db_session.query(LearnedKeyword).all()
+        learned_keywords = db_session.query(LearnedKeyword).filter_by(
+            user_email=user_email).all()
 
         if not learned_keywords:
             return risk_score
@@ -572,7 +681,10 @@ def apply_adaptive_keyword_boost(subject: str, body: str, risk_score: int, db_se
 
 def build_risk_breakdown(base_score: int, ml_score: int, urgency_boost: int, 
                          keyword_boost: int, sender_boost: int, 
-                         matched_keywords: List[str], flags: List[str]) -> Dict[str, Any]:
+                         matched_keywords: List[str], flags: List[str],
+                         *, domain_boost: int = 0, attachment_boost: int = 0,
+                         domain_evidence: Any = None,
+                         attachment_findings: Any = None) -> Dict[str, Any]:
     """
     Build a structured risk breakdown object.
     
@@ -600,6 +712,10 @@ def build_risk_breakdown(base_score: int, ml_score: int, urgency_boost: int,
         "urgency_boost": urgency_boost,
         "keyword_boost": keyword_boost,
         "sender_boost": sender_boost,
+        "domain_boost": domain_boost,
+        "attachment_boost": attachment_boost,
+        "domain_evidence": domain_evidence,
+        "attachment_findings": attachment_findings,
         "final_score": final_score,
         "matched_keywords": matched_keywords,
         "flags": flags
@@ -754,9 +870,12 @@ def generate_explanation_summary(risk_breakdown: Dict[str, Any], category: str,
     return explanation
 
 
-def get_matched_learned_keywords(subject: str, body: str, db_session) -> List[str]:
+def get_matched_learned_keywords(subject: str, body: str, db_session, *, user_email: str) -> List[str]:
     """
     Get list of matched learned keywords from an email.
+    
+    Scoped to one account's vocabulary -- see learn_keywords_from_email for why
+    user_email is keyword-only and required.
     
     Args:
         subject: Email subject
@@ -775,7 +894,8 @@ def get_matched_learned_keywords(subject: str, body: str, db_session) -> List[st
             return []
         
         # Get all learned keywords
-        learned_keywords = db_session.query(LearnedKeyword).all()
+        learned_keywords = db_session.query(LearnedKeyword).filter_by(
+            user_email=user_email).all()
         
         matched = []
         for learned_kw in learned_keywords:
