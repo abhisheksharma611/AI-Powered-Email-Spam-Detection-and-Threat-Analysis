@@ -20,7 +20,7 @@ from config import config
 from utils.auth import init_oauth
 from utils.gmail_client import GmailClient, prepare_for_model, GmailFetchError
 from utils.ai_explanation import generate_ai_explanation
-from utils.domain_intel import analyze_domain
+from utils.domain_intel import analyze_domain, extract_sender_domain
 from utils.attachment_intel import analyze_attachments
 from utils.mail_actions import (GmailActionClient, request_consent,
                                 execute_action, undo_action, list_audit)
@@ -1855,6 +1855,48 @@ def _empty_analytics_payload(window):
         'coverage_notice': None,
     }
 
+def _build_sender_queue(rows):
+    """Group stored emails by sender domain for the review queue.
+
+    Only domains seen at least twice are shown; one message is not a repeat.
+    """
+    groups = {}
+
+    def field(row, name):
+        if isinstance(row, dict):
+            return row.get(name)
+        return getattr(row, name, None)
+
+    for row in rows:
+        domain = extract_sender_domain(field(row, 'sender') or '')
+        if not domain:
+            continue
+        group = groups.setdefault(domain, {
+            'domain': domain, 'count': 0, 'threat_count': 0,
+            'email_ids': set(), 'last_seen': None,
+        })
+        group['count'] += 1
+        if (field(row, 'category') or '') in ('phishing', 'malware', 'spam'):
+            group['threat_count'] += 1
+        email_id = field(row, 'id')
+        if email_id:
+            group['email_ids'].add(str(email_id))
+        seen = field(row, 'date') or field(row, 'created_at')
+        if seen and (not group['last_seen'] or seen > group['last_seen']):
+            group['last_seen'] = seen
+
+    queue = []
+    for group in groups.values():
+        if group['count'] < 2:
+            continue
+        group['email_ids'] = sorted(group['email_ids'])
+        last = group['last_seen']
+        group['last_seen'] = last.isoformat() if hasattr(last, 'isoformat') else str(last or '')
+        queue.append(group)
+    return sorted(queue, key=lambda item: (item['threat_count'], item['count']),
+                  reverse=True)
+
+
 @app.route('/analytics')
 @login_required
 
@@ -1880,8 +1922,12 @@ def analytics():
         # default -- see _empty_analytics_payload for why.
         data = _empty_analytics_payload(requested)
 
-    resp = make_response(render_template('analytics.html', analytics=data,
-                                         analytics_windows=ANALYTICS_WINDOWS))
+    stored_rows = Email.query.filter_by(user_email=user_email).all()
+    resp = make_response(render_template(
+        'analytics.html', analytics=data,
+        analytics_windows=ANALYTICS_WINDOWS,
+        sender_queue=_build_sender_queue(stored_rows),
+        action_write_access=_has_write_access(user_email)))
     resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     return resp
 

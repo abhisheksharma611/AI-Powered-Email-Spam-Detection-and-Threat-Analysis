@@ -1,0 +1,42 @@
+{# Repeated-sender review queue. Uses the same consent flow as Results. #}
+<section class="sender-queue" aria-labelledby="senderQueueTitle">
+  <h3 id="senderQueueTitle">Sender review queue</h3>
+  {% set selected_count = 0 %}
+  {% set write_access = write_access %}
+  {% include "_bulk_action_bar.html" %}
+
+  {% if sender_queue %}
+    <div class="table-responsive">
+      <table class="an-table">
+        <caption> Domains seen more than once in the analysed mail</caption>
+        <thead>
+          <tr>
+            <th scope="col">Select</th>
+            <th scope="col">Domain</th>
+            <th scope="col" class="num">Emails</th>
+            <th scope="col" class="num">Threats</th>
+            <th scope="col">Last seen</th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for row in sender_queue %}
+          <tr>
+            <td><input type="checkbox" class="sender-select"
+                       value="{{ row.email_ids|join(',') }}"
+                       data-sender-queue
+                       data-domain="{{ row.domain }}"
+                       aria-label="Select {{ row.domain }}"></td>
+            <td class="mono">{{ row.domain }}</td>
+            <td class="num">{{ row.count }}</td>
+            <td class="num">{{ row.threat_count }}</td>
+            <td>{{ row.last_seen }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="queue-empty">No repeated senders yet. Run a scan to build this queue.</p>
+  {% endif %}
+  <p class="bulk-review" data-bulk-review hidden></p>
+</section>
