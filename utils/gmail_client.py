@@ -11,6 +11,64 @@ from bs4 import BeautifulSoup
 import re
 
 
+class GmailFetchStatus:
+    """Last Gmail fetch rate-limit state, read by the dashboard.
+
+    A 429 is a visible status, never an empty inbox.
+    """
+    def __init__(self, throttled=False, retry_after=0, attempts=0, failed=0):
+        self.throttled = throttled
+        self.retry_after = retry_after
+        self.attempts = attempts
+        self.failed = failed
+
+    @classmethod
+    def from_exception(cls, exception):
+        response = getattr(exception, 'resp', None)
+        if getattr(response, 'status', None) != 429:
+            return cls()
+        headers = getattr(response, 'headers', {}) or {}
+        raw = headers.get('Retry-After') or headers.get('retry-after') or 0
+        try:
+            retry_after = int(raw)
+        except (TypeError, ValueError):
+            retry_after = 0
+        return cls(throttled=True, retry_after=retry_after)
+
+    def as_dict(self):
+        return {'throttled': self.throttled, 'retry_after': self.retry_after,
+                'attempts': self.attempts, 'failed': self.failed}
+
+
+_fetch_status = GmailFetchStatus()
+
+
+def reset_fetch_status():
+    global _fetch_status
+    _fetch_status = GmailFetchStatus()
+
+
+def last_fetch_status():
+    return _fetch_status.as_dict()
+
+
+def record_rate_limit(exception, attempt=1):
+    status = GmailFetchStatus.from_exception(exception)
+    status.attempts = int(attempt or 0)
+    global _fetch_status
+    _fetch_status = status
+
+
+def record_fetch_success():
+    global _fetch_status
+    _fetch_status = GmailFetchStatus()
+
+
+def record_exhausted(count):
+    global _fetch_status
+    _fetch_status.failed = int(count or 0)
+
+
 class GmailFetchError(RuntimeError):
     """Raised when fetching from Gmail fails.
 
@@ -250,6 +308,7 @@ class GmailClient:
             # hard_cap is a safety net against a runaway range (a decade of
             # mail), not a limit on what a normal range can return.
             hard_cap = 500
+            reset_fetch_status()
             messages = []
             page_token = None
             while True:
@@ -286,6 +345,7 @@ class GmailClient:
                     )
                     if is_rate_limit:
                         retry_queue.append(idx)
+                        record_rate_limit(exception, attempt=1)
                         print(f"Rate limited on email {idx}, queued for retry...")
                     else:
                         print(f"Error fetching email {idx}: {exception}")
@@ -344,16 +404,19 @@ class GmailClient:
                             fields=_MESSAGE_FIELDS
                         ).execute()
                         email_results[idx] = self._process_message_response(response)
+                        record_fetch_success()
                         print(f"Successfully retried email {idx}")
                     except HttpError as e:
                         if e.resp.status == 429:
                             retry_queue.append(idx)  # Still rate-limited, retry next round
+                            record_rate_limit(e, attempt=attempt + 1)
                         else:
                             print(f"Error fetching email {idx} on retry {attempt + 1}: {e}")
                     except Exception as e:
                         print(f"Error fetching email {idx} on retry {attempt + 1}: {e}")
             
             if retry_queue:
+                record_exhausted(len(retry_queue))
                 print(f"Warning: {len(retry_queue)} emails could not be fetched after {max_retries} retries")
 
             # TRASH GUARD. The label is on the message we already fetched, so
