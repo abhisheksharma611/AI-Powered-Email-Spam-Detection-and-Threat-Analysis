@@ -3007,7 +3007,11 @@ def view_email(email_id):
                 email_data.get('subject', ''), email_data.get('body_text', email_data.get('snippet', '')),
                 analysis.get('category', 'unknown'), analysis.get('confidence', 0.0),
                 sender=full.get('sender_display') or record.sender or '',
-                variant_key=str(record.id)
+                variant_key=str(record.id),
+                risk_breakdown=record.risk_breakdown or {},
+                domain_evidence=(record.risk_breakdown or {}).get('domain_evidence'),
+                attachment_findings=(record.risk_breakdown or {}).get(
+                    'attachment_findings'),
             )
             if ai_exp:
                 record.ai_explanation = ai_exp
