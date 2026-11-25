@@ -1,0 +1,34 @@
+{# Signal evidence for one analysed email. Inputs: `analysis` with a
+   `risk_breakdown` dict. Empty and failed states say why and offer a retry;
+   they never show placeholder numbers or imply a threat from missing data. #}
+{% set rb = analysis.risk_breakdown or {} %}
+{% set de = rb.domain_evidence or {} %}
+{% set af = rb.attachment_findings or {} %}
+<div class="signal-panel">
+  <div class="signal-panel-title">Signal evidence</div>
+  <div class="signal-grid">
+    <div class="signal-block">
+      <span class="signal-label">Domain</span>
+      {% if not de or de.status == 'unavailable' %}
+        <span class="signal-empty">No reputation data yet</span>
+        <button type="button" class="signal-retry" data-recheck="domain">Recheck</button>
+      {% else %}
+        <span class="signal-value">SPF {{ de.spf|default('none') }} &middot; DKIM {{ de.dkim|default('none') }} &middot; DMARC {{ de.dmarc|default('none') }}</span>
+        <span class="signal-sub">MX {{ 'present' if de.mx is sameas true else ('absent' if de.mx is sameas false else 'unknown') }} &middot; age {{ de.age_days|default('unknown') }} days</span>
+      {% endif %}
+    </div>
+    <div class="signal-block">
+      <span class="signal-label">Attachments</span>
+      {% if not af or af.status == 'empty' %}
+        <span class="signal-empty">No attachment findings</span>
+        <button type="button" class="signal-retry" data-recheck="attachments">Retry</button>
+      {% elif af.status == 'unavailable' %}
+        <span class="signal-empty">Files unreadable; no threat assumed</span>
+        <button type="button" class="signal-retry" data-recheck="attachments">Retry</button>
+      {% else %}
+        <span class="signal-value">{{ af.count|default(0) }} file(s) scanned</span>
+        <span class="signal-sub">{{ (af.snippet|default(''))[:120] }}</span>
+      {% endif %}
+    </div>
+  </div>
+</div>

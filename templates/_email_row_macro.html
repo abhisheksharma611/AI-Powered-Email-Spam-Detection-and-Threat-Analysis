@@ -111,6 +111,21 @@
                                                 {{ email.risk_level }}
                                             </span>
                                             <small class="text-active d-block mt-1 text-center">{{ email.risk_score }}/100</small>
+                                            {% set rb = email.risk_breakdown or {} %}
+                                            {% set de = rb.domain_evidence or {} %}
+                                            {% set af = rb.attachment_findings or {} %}
+                                            <div class="signal-chips mt-1">
+                                                {% if de and de.status != 'unavailable' %}
+                                                    <span class="signal-chip">Domain: {{ de.spf|default('none') }} / {{ de.dkim|default('none') }} / {{ de.dmarc|default('none') }}</span>
+                                                {% else %}
+                                                    <span class="signal-chip signal-empty">Domain: no data</span>
+                                                {% endif %}
+                                                {% if af and af.status not in ('empty',) %}
+                                                    <span class="signal-chip">Files: {{ af.count|default(0) }}</span>
+                                                {% else %}
+                                                    <span class="signal-chip signal-empty">Files: none</span>
+                                                {% endif %}
+                                            </div>
                                         </div>
                                     </td>
                                     <td data-label="Urgency">

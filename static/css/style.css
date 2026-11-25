@@ -1791,6 +1791,15 @@ footer .container .row {
 .text-warning { color: #f97316 !important; }
 .text-danger { color: #ef4444 !important; }
 .text-dark { color: #1e293b !important; }
+/* base.html:680 is the only .text-white-50 in the project: the footer tagline,
+   sitting on footer.bg-primary (#0d6efd). Bootstrap's 50% white measured
+   2.19:1 in light and 2.67:1 in dark -- the worst contrast failure the audit
+   found on either page. The alpha is doing nothing useful here, so it is
+   raised. Note the ceiling: even SOLID white on #0d6efd is only about 4.04:1,
+   so the footer brand colour itself cannot reach AA for 14px text without
+   darkening. Left as-is deliberately -- that is a brand decision, not a
+   theming bug, and it is identical in both themes. */
+.text-white-50 { color: rgba(255, 255, 255, .88) !important; }
 /* Keep purple scoped to its own dedicated utility classes so Bootstrap's
    .text-primary / .bg-info / .border-info keep their intended colors. */
 .bg-orange { background-color: #f97316 !important; }
@@ -2310,6 +2319,10 @@ footer .container .row {
     :root {
         --dark-color: #ffffff;
         --light-color: #1a1a1a;
+        /* Without this the native scrollbar, <select> popup and date picker keep
+           rendering light on a dark page -- measured as color-scheme:normal on
+           <html>. It also fixes the date inputs the Scan Inbox modal pins. */
+        color-scheme: dark;
     }
 
     body {
@@ -2320,11 +2333,192 @@ footer .container .row {
     .card {
         background-color: #1e1e1e;
         color: var(--dark-color);
+        /* Measured: body is #121212, a card is #1e1e1e, and the light theme's
+         * shadow is 0 2px 4px rgba(0,0,0,.1) -- a BLACK shadow on a near-black
+         * page, which renders as nothing. In light mode that shadow is the only
+         * thing articulating the rounded corner against #e9ecef, so on dark the
+         * corners read as "gone" even though border-radius is still 12px.
+         * A 1px light ring at 4% restores the edge on all four sides and all
+         * four corners without reading as a border. */
+        box-shadow: 0 1px 2px rgba(0, 0, 0, .6), 0 0 0 1px rgba(255, 255, 255, .04);
     }
 
+    /* The five stat cards read as flat outlined boxes on dark. Their only edge
+     * is a 2px saturated border, and at 12px radius a 2px line does not carry
+     * the corner; in light mode the black shadow outside the radius is what
+     * made it read. 4% white was measurably applied but invisible on screen, so
+     * the ring is 10% here and the surface is lifted one step off the page.
+     * Scoped to .stat-card so the rest of the app is untouched. */
+    /* Both selectors, deliberately. Two reasons this needs (0,2,0) rather than a
+     * bare .stat-card at (0,1,0):
+     *   1. base.html sets data-bs-theme, which activates Bootstrap's own
+     *      [data-bs-theme=dark] .card at (0,2,0). A bare .stat-card loses to it
+     *      -- measured: the card computed #1e1e1e, not the #242424 set here.
+     *   2. :root:not([data-bs-theme="light"]) also scores (0,2,0) and still
+     *      matches when the attribute is absent, which happens if this page is
+     *      served from a cached base.html or the script has not run yet.
+     * Either way this outranks .card, and style.css loads after the Bootstrap
+     * CDN link so source order settles the tie. This is the pattern every
+     * override in this block should use. */
+    /* The stat-card surface is .card's own #1e1e1e -- the same black it
+     * always had. There is deliberately NO background and NO box-shadow on
+     * .stat-card .card-body any more, and that is the whole fix.
+     *
+     * A child with a background and no border-radius paints its own SQUARE
+     * corners over the parent's rounded content box, and a box-shadow on that
+     * child draws a square 1px ring INSIDE the rounded border. Both were
+     * here, and together they are what made these read as rectangles with
+     * square corners while border-radius was a correct 12px throughout. The
+     * body is transparent now, so .card's own 12px radius clips both the
+     * surface and the rim.
+     *
+     * Light mode gets its rounded-corner read from `0 2px 4px rgba(0,0,0,.1)`
+     * -- a soft GREY halo on a light page. A black shadow cannot do that job
+     * on #121212; it is invisible. Three cues instead, all legible on
+     * near-black:
+     *   1. a light rim -- this is what actually draws the rounded outline;
+     *   2. a brighter top edge, reading as the lit face of a tile;
+     *   3. a deep drop shadow, kept for separation from the page. */
+    :root:not([data-bs-theme="light"]) .stat-card,
+    [data-bs-theme="dark"] .stat-card {
+        box-shadow:
+            0 0 0 1px rgba(255, 255, 255, .13),
+            0 1px 0 0 rgba(255, 255, 255, .07),
+            0 10px 20px rgba(0, 0, 0, .55);
+    }
+
+    /* style.css:613-618 hardcodes .stat-label to #666, which measures 2.9:1 on
+       the card surface. Used on the landing page hero stats and in analytics,
+       so this is global rather than per-template. */
+    .stat-label { color: #9aa4b2 !important; }
+
+    /* The mobile email-card grid (style.css:1200-1539) had NO dark rules at all.
+     * It is .d-md-none, so it never renders above the md breakpoint -- every
+     * desktop check passed while twenty white cards sat unthemed on phones.
+     * Each value below names the light rule it replaces. */
+    .email-card {
+        background: #1e1e1e;
+        border-color: rgba(255, 255, 255, .12);
+        box-shadow: 0 2px 6px rgba(0, 0, 0, .5);
+    }
+    .email-card:nth-child(even) { background: #242424; }
+    .email-card:hover { box-shadow: 0 4px 10px rgba(0, 0, 0, .6); }
+    .email-card-subject { color: #ffffff; }            /* was #212529 */
+    .email-card-subject-text { color: #ffffff; }       /* was #1e293b */
+    .email-card-sender { color: #cbd5e1; }             /* was #475569 / #6c757d */
+    .email-card-date { color: #94a3b8; }
+    .email-card-snippet {
+        color: #94a3b8;                                 /* was #64748b / #6c757d */
+        border-bottom-color: #333333;                  /* was #f1f5f9 */
+    }
+    .email-card-badges { border-bottom-color: #333333; }
+    .email-card-confidence .progress { background-color: #333333; }
+
+    /* The scan-progress modal ("Analyzing Your Inbox") is JS-INJECTED --
+     * dashboard.html:1529 and results.html:3445 both build it at runtime, so it
+     * exists in no static markup and had never been themed by any of this.
+     * Setting data-bs-theme does fix its surface on its own: .modal-content
+     * measures #212529 in dark. Two things were still wrong --
+     *   - .progress keeps Bootstrap's rgba(0,0,0,.1) track, which is invisible
+     *     on that surface (measured);
+     *   - the status line carries an inline color:#1e293b, handled above.
+     * The Elapsed badge is deliberately left light -- a light chip on a dark
+     * panel is a legible contrast element, and .text-dark on .bg-light was
+     * measured correct in both themes. */
+    .modal .progress { background-color: #333333 !important; }
+
+    /* The confidence percentage itself. style.css:1339-1342 pins .confidence-text
+     * to #1e293b with no dark counterpart, so "93%" rendered near-black on the
+     * dark card -- measured, not inferred. */
+    .confidence-text { color: #ffffff; }
+    .confidence-progress { background-color: #333333; }
+
+    /* ── Bootstrap's semantic text utilities, measured ─────────────────────────
+       An automated contrast sweep of /login with data-bs-theme=dark found
+       these below WCAG AA (4.5:1 for body text):
+         .text-secondary   3.56:1
+         .text-white-50    2.19:1
+       Bootstrap tunes these against a LIGHT page, so on #121212 they go muddy
+       -- which is what "the colours change completely in dark mode" looks like.
+       Global, because these utilities are used on every page. */
+    .text-secondary { color: #b8bec6 !important; }
+    .text-muted { color: #adb5bd !important; }
+    /* .text-white-50 is deliberately NOT overridden here. Its only use in the
+       project is the footer tagline on the #0d6efd footer, and that footer is
+       the same blue in both themes -- so the global rule above (255,255,255,.88)
+       is the correct value for both, and overriding it for dark only made that
+       line worse (2.67:1 instead of 3.83:1). */
+
+    /* ── Text on Bootstrap's "light" utilities ────────────────────────────
+       Measured, not assumed: with data-bs-theme=dark set, .bg-light and
+       .btn-light are STILL #f8f9fa -- Bootstrap 5.3 treats "light" as a
+       semantic colour and keeps those utilities light in both themes (a plain
+       .btn-light gets black text in dark from Bootstrap itself). An earlier
+       version of this file forced .text-dark on them to #ffffff, which made
+       white text on a near-white button: about 1.05:1, invisible. The landing
+       hero CTA (index.html:60) and the Test Text timer badges use exactly this
+       pairing. So no override here -- #1e293b on #f8f9fa is about 14:1 and is
+       already correct in both themes. */
+
+    /* The Test Text modal's status line and the email modal's loading caption
+       both carry an inline colour with no dark counterpart in either
+       dashboard.html or results.html. */
+    #analysisStatusText { color: #ffffff !important; }
+    .loading-text { color: #adb5bd !important; }
+
+    /* Was #ffffff with #1e293b text -- INSIDE the dark block. That put a white
+     * card with dark text on a dark page, which is what the results result-card
+     * grid rendered as. It now follows the theme like every other .card: the
+     * dark .card above already supplies the right surface, so this only has to
+     * stop overriding it. */
     .card.result-card {
-        background-color: #ffffff;
-        color: #1e293b;
+        background-color: #1e1e1e;
+        color: var(--dark-color);
+    }
+
+    /* style.css:672 sets #analysisResults to #ffffff at ID specificity, so
+     * nothing in this block reached it. That is the panel the Test Text button
+     * writes its verdict into, so it stayed white inside an already-dark modal.
+     * An id-scoped rule is the only thing that can outrank an id. */
+    #analysisResults {
+        background-color: #1e1e1e;
+        color: var(--dark-color);
+    }
+
+    /* createProbabilityBar (dashboard.html:1186) writes <small class="text-dark">
+     * for both the category name and the percentage. Bootstrap's .text-dark is
+     * #212529 !important, so once #analysisResults went dark the labels went
+     * invisible -- measured on screen, not inferred. An id-scoped !important is
+     * what outranks a class-scoped !important. */
+    #analysisResults .text-dark,
+    #textAnalysisModal .text-dark {
+        color: var(--dark-color) !important;
+    }
+
+    .result-card {
+        background-color: #1e1e1e;
+        border-color: rgba(255, 255, 255, .1);
+    }
+    /* style.css:667 pins this to #6c757d !important, which is dark grey -- and
+     * unreadable once the card behind it is dark. */
+    .result-card .text-muted {
+        color: #adb5bd !important;
+    }
+
+    /* style.css:1804-1834 sets the Category Distribution rows with no dark
+     * counterpart at all: white background, a #e9ecef hairline, #1e293b name
+     * and #64748b count. Measured on screen, that rendered as WHITE TEXT ON A
+     * WHITE ROW -- the "- 9 -" counts were invisible, not merely light. The
+     * background uses the shorthand because the light rule does too. */
+    .category-list-item {
+        background: #1e1e1e;
+        border-bottom-color: #333333;
+    }
+    .category-list-name {
+        color: #ffffff;
+    }
+    .category-list-count {
+        color: #adb5bd;
     }
 
     .step-card {
@@ -2349,6 +2543,32 @@ footer .container .row {
         background-color: rgba(59, 130, 246, 0.35) !important;
         color: #bfdbfe !important;
         border-left-color: #60a5fa !important;
+    }
+    /* Modals keep a LIGHT background in both themes -- the dark rules above
+       repaint the page but never touch .modal-content. So an alert inside a
+       modal inherited light-blue text on a white panel and effectively
+       disappeared: the "Only 5 words..." note in the AI Text Analysis modal.
+       Force solid tints and dark text for alerts inside a modal so they stay
+       readable whichever theme is active. */
+    .modal-content .alert-info {
+        background-color: #dbeafe !important;
+        color: #1f2937 !important;
+        border-left-color: #3b82f6 !important;
+    }
+    .modal-content .alert-success {
+        background-color: #dcfce7 !important;
+        color: #14532d !important;
+        border-left-color: #22c55e !important;
+    }
+    .modal-content .alert-warning {
+        background-color: #fef3c7 !important;
+        color: #78350f !important;
+        border-left-color: #f59e0b !important;
+    }
+    .modal-content .alert-danger {
+        background-color: #fee2e2 !important;
+        color: #7f1d1d !important;
+        border-left-color: #ef4444 !important;
     }
     .alert-warning {
         background-color: rgba(245, 158, 11, 0.35) !important;
@@ -2381,4 +2601,87 @@ footer .container .row {
 @media print {
     .navbar, .btn, footer { display: none; }
     .card { break-inside: avoid; box-shadow: none; border: 1px solid #ddd; }
+}
+
+/* ========================================
+   SIGNAL EVIDENCE — SECURITY CONSOLE
+   ======================================== */
+
+.signal-panel {
+    margin-top: 1rem;
+    padding: 1rem 1.1rem;
+    background: #0f1b2d;
+    border: 1px solid #1e3350;
+    border-left: 3px solid #f59e0b;
+    border-radius: 8px;
+    color: #e6edf7;
+}
+
+.signal-panel-title {
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #f59e0b;
+    margin-bottom: 0.75rem;
+}
+
+.signal-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 1rem;
+}
+
+.signal-block { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
+
+.signal-label {
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #93a4bb;
+}
+
+.signal-value {
+    font-family: var(--font-mono, monospace);
+    font-size: 0.82rem;
+    color: #e6edf7;
+    overflow-wrap: anywhere;
+}
+
+.signal-sub { font-size: 0.76rem; color: #93a4bb; overflow-wrap: anywhere; }
+
+.signal-empty { font-size: 0.82rem; color: #b6c2d2; font-style: italic; }
+
+.signal-retry {
+    align-self: flex-start;
+    margin-top: 0.25rem;
+    padding: 0.2rem 0.6rem;
+    font-size: 0.75rem;
+    color: #f59e0b;
+    background: transparent;
+    border: 1px solid #f59e0b;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.signal-retry:hover { background: rgba(245, 158, 11, 0.12); }
+
+.signal-chips { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+
+.signal-chip {
+    padding: 0.1rem 0.35rem;
+    font-family: var(--font-mono, monospace);
+    font-size: 0.66rem;
+    color: #e6edf7;
+    background: #1e3350;
+    border-radius: 3px;
+    white-space: nowrap;
+}
+
+.signal-chip.signal-empty { color: #b6c2d2; font-style: normal; }
+
+@media print {
+    .signal-panel { background: #fff; color: #111; border: 1px solid #999; }
+    .signal-value, .signal-sub, .signal-empty { color: #111; }
+    .signal-retry { display: none; }
 }

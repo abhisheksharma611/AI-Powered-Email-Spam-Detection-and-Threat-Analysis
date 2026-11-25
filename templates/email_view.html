@@ -184,6 +184,7 @@
                 </div>
             </div>
             {% endif %}
+            {% include "_signal_panel.html" %}
         </div>
     </div>
     {% endif %}
@@ -195,7 +196,21 @@
         </div>
         <div class="card-body p-0" style="background-color: #ffffff;">
             {% if email.body_type == 'html' and email.body_html %}
-            <!-- HTML Email Body - sanitized server-side with bleach -->
+            <!-- HTML Email Body - sanitized server-side with bleach.
+                 Remote <img> sources are parked by park_remote_images(); the
+                 bar below restores them on request, as Gmail does. -->
+            <div id="imgConsentBar" class="d-none" style="display:none;
+                 align-items:center; gap:12px; flex-wrap:wrap;
+                 background:#f1f3f4; border-bottom:1px solid #dadce0;
+                 padding:10px 16px; font-size:13px; color:#3c4043;">
+                <i class="fas fa-image" style="color:#5f6368;"></i>
+                <span>Images are hidden in this email.</span>
+                <button type="button" id="displayImagesBtn" class="btn btn-sm btn-outline-secondary"
+                        style="border-radius:16px; padding:4px 14px;">Display images</button>
+                <span style="font-size:12px; color:#5f6368;">
+                    Loading them tells the sender you opened this message.
+                </span>
+            </div>
             <div class="email-body-content">{{ email.body_html | safe }}</div>
             {% elif email.body_text %}
             <!-- Plain Text Email Body -->
@@ -284,27 +299,30 @@ main {
     margin-top: 0 !important;
 }
 
-/* Email body content - Gmail-style direct DOM injection, responsive */
+/* Email body content - Gmail-like defaults.
+   No `!important` and no global reset here on purpose. The previous rules used
+   `.email-body-content * { max-width: 100% !important }` and
+   `a { word-break: break-all !important }`, which overrode the sender's own
+   stylesheet and shredded long URLs mid-word. They are fallbacks now. */
 .email-body-content {
-    padding: 12px;
-    color: #222;
-    font-size: 13px;
-    line-height: 1.4;
+    padding: 16px;
+    color: #202124;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
     overflow-wrap: break-word;
     word-wrap: break-word;
 }
 .email-body-content img {
-    max-width: 100% !important;
-    height: auto !important;
+    max-width: 100%;
+    height: auto;
 }
 .email-body-content table {
-    max-width: 100% !important;
+    max-width: 100%;
+    border-collapse: collapse;
 }
 .email-body-content a {
-    word-break: break-all !important;
-}
-.email-body-content * {
-    max-width: 100% !important;
+    color: #1155cc;
 }
 
 /* Plain text email styling */
@@ -391,9 +409,255 @@ main {
     }
     
 }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   DARK MODE for the standalone "Open in New Tab" page (/email/<id>).
+
+   This template extends base.html so style.css does load, and style.css's dark
+   block already repaints .card. But this file re-pins its own surfaces to
+   white, and two of those pins carry !important so nothing in the stylesheet
+   could reach them:
+
+     body  (L250) and main (L296)  -> #ffffff !important
+     .container.mt-0 (L6), .card-body p-4 (L61), .card-body p-0 (L196),
+     .email-body-text (L329)      -> inline #ffffff
+
+   Same convention as templates/results.html: --ev-* tokens, the
+   prefers-color-scheme pair, and the [data-bs-theme="dark"] mirror.
+   ══════════════════════════════════════════════════════════════════════════ */
+:root {
+    --ev-bg:      #ffffff;
+    --ev-surface: #ffffff;
+    --ev-border:  #dee2e6;
+    --ev-text:    #111827;
+    --ev-muted:   #64748b;
+    --ev-stripe:  #f8f9fa;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-bs-theme="light"]) {
+        --ev-bg:      #121212;
+        --ev-surface: #1e1e1e;
+        --ev-border:  #333333;
+        --ev-text:    #ffffff;
+        --ev-muted:   #adb5bd;
+        --ev-stripe:  #262626;
+    }
+}
+[data-bs-theme="dark"] {
+    --ev-bg:#121212; --ev-surface:#1e1e1e; --ev-border:#333333;
+    --ev-text:#ffffff; --ev-muted:#adb5bd; --ev-stripe:#262626;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-bs-theme="light"]) body,
+    :root:not([data-bs-theme="light"]) main,
+    :root:not([data-bs-theme="light"]) .container.mt-0,
+    :root:not([data-bs-theme="light"]) .card-body.p-4,
+    :root:not([data-bs-theme="light"]) .card-body.p-0,
+    :root:not([data-bs-theme="light"]) .email-body-text {
+        /* Shorthand, not background-color. L117 sets this .card-body to
+           `background: linear-gradient(135deg, #f8fafc, #e2e8f0)` and L182 does
+           the same to .alert-info. A gradient is a background-IMAGE and paints
+           over background-color, so the first attempt left the Security
+           Analysis panel white -- the same trap as results.html:527 and :1768. */
+        background: var(--ev-bg) !important;
+        color: var(--ev-text) !important;
+    }
+    /* The AI summary strip: pale blue gradient inline, dark tint here. */
+    :root:not([data-bs-theme="light"]) .alert.alert-info {
+        background: rgba(59, 130, 246, .18) !important;
+        border-color: rgba(59, 130, 246, .4) !important;
+        color: #dbeafe !important;
+    }
+    :root:not([data-bs-theme="light"]) #modalExplanation { color: #dbeafe !important; }
+    :root:not([data-bs-theme="light"]) .card {
+        background-color: var(--ev-surface);
+        color: var(--ev-text);
+    }
+    /* L193's card-header is a third pale #f8fafc -> #e2e8f0 gradient -- same
+     * trap. The two blue headers (L18, L114) carry .text-white on the header
+     * itself and must stay blue, so this selects only the pale one via its
+     * .text-dark heading. Without it the heading flipped to white sat on a
+     * near-white band. */
+    :root:not([data-bs-theme="light"]) .card-header:has(.text-dark) {
+        background: var(--ev-surface) !important;
+    }
+    /* The rendered email body. Same contract as the modal iframe: these are
+       FALLBACKS, so an email that ships its own colours keeps them. */
+    :root:not([data-bs-theme="light"]) .email-body-content {
+        color: #e5e7eb;
+        background-color: var(--ev-bg);
+    }
+    :root:not([data-bs-theme="light"]) .email-body-content a { color: #7dd3fc; }
+    :root:not([data-bs-theme="light"]) .text-muted,
+    :root:not([data-bs-theme="light"]) small,
+    :root:not([data-bs-theme="light"]) .label-inline { color: var(--ev-muted) !important; }
+    /* style.css:1793 redefines .text-dark to #1e293b !important, so the
+     * subject, sender, date, To and CC values (L65/74/82/90/99) and the two
+     * headings at L194/227 rendered near-black on the dark card. Safe to flip
+     * page-wide here: every .text-dark in this template sits on a dark surface
+     * -- there is no .bg-light or .btn-light anywhere in the file, which is why
+     * this is NOT done as a global .text-dark override. */
+    :root:not([data-bs-theme="light"]) .text-dark { color: var(--ev-text) !important; }
+    :root:not([data-bs-theme="light"]) .card-header + .card-body,
+    :root:not([data-bs-theme="light"]) hr { border-color: var(--ev-border) !important; }
+
+    /* Gmail's remote-image notice: inline #f1f3f4 with #3c4043 / #5f6368. */
+    :root:not([data-bs-theme="light"]) #imgConsentBar {
+        background: var(--ev-stripe) !important;
+        border-color: var(--ev-border) !important;
+        color: var(--ev-text) !important;
+    }
+    :root:not([data-bs-theme="light"]) #imgConsentBar span,
+    :root:not([data-bs-theme="light"]) #imgConsentBar i { color: var(--ev-muted) !important; }
+
+    /* The four analysis tiles take their fill from the is-tile-* classes below, so
+       everything drawn on those fills has to follow. Same reasoning and same
+       measured contrast problems as the modal in results.html: .text-success
+       (#198754) is about 1.9:1 on a #102c1d fill, and the captions are inline
+       #374151. */
+    :root:not([data-bs-theme="light"]) .row.g-3 small.fw-bold,
+    :root:not([data-bs-theme="light"]) .row.g-3 small[style*="374151"] { color: #9ca3af !important; }
+    :root:not([data-bs-theme="light"]) .row.g-3 .text-danger { color: #fca5a5 !important; }
+    :root:not([data-bs-theme="light"]) .row.g-3 .text-warning { color: #fcd34d !important; }
+    :root:not([data-bs-theme="light"]) .row.g-3 .text-success { color: #6ee7b7 !important; }
+    :root:not([data-bs-theme="light"]) .row.g-3 .progress { background-color: #333333 !important; }
+}
+[data-bs-theme="dark"] body,
+[data-bs-theme="dark"] main,
+[data-bs-theme="dark"] .container.mt-0,
+[data-bs-theme="dark"] .card-body.p-4,
+[data-bs-theme="dark"] .card-body.p-0,
+[data-bs-theme="dark"] .email-body-text {
+    background: var(--ev-bg) !important; color: var(--ev-text) !important;
+}
+[data-bs-theme="dark"] .alert.alert-info {
+    background: rgba(59, 130, 246, .18) !important;
+    border-color: rgba(59, 130, 246, .4) !important; color: #dbeafe !important;
+}
+[data-bs-theme="dark"] #modalExplanation { color: #dbeafe !important; }
+[data-bs-theme="dark"] .card { background-color: var(--ev-surface); color: var(--ev-text); }
+[data-bs-theme="dark"] .card-header:has(.text-dark) { background: var(--ev-surface) !important; }
+[data-bs-theme="dark"] .email-body-content { color: #e5e7eb; background-color: var(--ev-bg); }
+[data-bs-theme="dark"] .email-body-content a { color: #7dd3fc; }
+[data-bs-theme="dark"] .text-muted,
+[data-bs-theme="dark"] small,
+[data-bs-theme="dark"] .label-inline { color: var(--ev-muted) !important; }
+[data-bs-theme="dark"] .text-dark { color: var(--ev-text) !important; }
+[data-bs-theme="dark"] .card-header + .card-body,
+[data-bs-theme="dark"] hr { border-color: var(--ev-border) !important; }
+[data-bs-theme="dark"] #imgConsentBar {
+    background: var(--ev-stripe) !important;
+    border-color: var(--ev-border) !important; color: var(--ev-text) !important;
+}
+[data-bs-theme="dark"] #imgConsentBar span,
+[data-bs-theme="dark"] #imgConsentBar i { color: var(--ev-muted) !important; }
+[data-bs-theme="dark"] .row.g-3 small.fw-bold,
+[data-bs-theme="dark"] .row.g-3 small[style*="374151"] { color: #9ca3af !important; }
+[data-bs-theme="dark"] .row.g-3 .text-danger { color: #fca5a5 !important; }
+[data-bs-theme="dark"] .row.g-3 .text-warning { color: #fcd34d !important; }
+[data-bs-theme="dark"] .row.g-3 .text-success { color: #6ee7b7 !important; }
+[data-bs-theme="dark"] .row.g-3 .progress { background-color: #333333 !important; }
+
+/* ── Analysis tile palette, owned by CSS ───────────────────────────────────
+   applyTileTint() sets is-tile-<severity> and nothing else, so a live OS theme
+   switch repaints from the media query with no script running. This replaces
+   the JS palette object that used to sit in this template -- it was unreachable
+   by CSS and, being written into inline styles, immune to a live theme flip. */
+.is-tile-danger, .is-tile-spam, .is-tile-phishing { --tile-a:#fee2e2; --tile-b:#fecaca; }
+.is-tile-warning { --tile-a:#fef3c7; --tile-b:#fde68a; }
+.is-tile-success, .is-tile-legitimate { --tile-a:#d1fae5; --tile-b:#a7f3d0; }
+.is-tile-info, .is-tile-newsletter { --tile-a:#dbeafe; --tile-b:#bfdbfe; }
+.is-tile-purple, .is-tile-malware { --tile-a:#ede9fe; --tile-b:#c4b5fd; }
+.is-tile-promotion { --tile-a:#fed7aa; --tile-b:#fdba74; }
+
+.is-tile-danger, .is-tile-warning, .is-tile-success, .is-tile-info,
+.is-tile-purple, .is-tile-spam, .is-tile-phishing, .is-tile-malware,
+.is-tile-newsletter, .is-tile-promotion, .is-tile-legitimate {
+    background: linear-gradient(135deg, var(--tile-a) 0%, var(--tile-b) 100%);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-bs-theme="light"]) .is-tile-danger,
+    :root:not([data-bs-theme="light"]) .is-tile-spam,
+    :root:not([data-bs-theme="light"]) .is-tile-phishing { --tile-a:#3a1616; --tile-b:#2a1212; }
+    :root:not([data-bs-theme="light"]) .is-tile-warning { --tile-a:#35290f; --tile-b:#261e0c; }
+    :root:not([data-bs-theme="light"]) .is-tile-success,
+    :root:not([data-bs-theme="light"]) .is-tile-legitimate { --tile-a:#102c1d; --tile-b:#0d2116; }
+    :root:not([data-bs-theme="light"]) .is-tile-info,
+    :root:not([data-bs-theme="light"]) .is-tile-newsletter { --tile-a:#14243a; --tile-b:#101a2b; }
+    :root:not([data-bs-theme="light"]) .is-tile-purple,
+    :root:not([data-bs-theme="light"]) .is-tile-malware { --tile-a:#241f3d; --tile-b:#1b1730; }
+    :root:not([data-bs-theme="light"]) .is-tile-promotion { --tile-a:#3a2412; --tile-b:#2a1a0f; }
+}
+[data-bs-theme="dark"] .is-tile-danger,
+[data-bs-theme="dark"] .is-tile-spam,
+[data-bs-theme="dark"] .is-tile-phishing { --tile-a:#3a1616; --tile-b:#2a1212; }
+[data-bs-theme="dark"] .is-tile-warning { --tile-a:#35290f; --tile-b:#261e0c; }
+[data-bs-theme="dark"] .is-tile-success,
+[data-bs-theme="dark"] .is-tile-legitimate { --tile-a:#102c1d; --tile-b:#0d2116; }
+[data-bs-theme="dark"] .is-tile-info,
+[data-bs-theme="dark"] .is-tile-newsletter { --tile-a:#14243a; --tile-b:#101a2b; }
+[data-bs-theme="dark"] .is-tile-purple,
+[data-bs-theme="dark"] .is-tile-malware { --tile-a:#241f3d; --tile-b:#1b1730; }
+[data-bs-theme="dark"] .is-tile-promotion { --tile-a:#3a2412; --tile-b:#2a1a0f; }
 </style>
 
 <script>
+/* Severity tint for the four analysis tiles.
+ *
+ * Same problem, and the same fix, as templates/results.html: the tints were
+ * inline JS literals -- all sixteen of them pale -- so on a dark page this
+ * standalone view showed four glowing pastel blocks. Severity is only known
+ * here in JS, so the theme has to be read here too. The dark set keeps the hue
+ * and drops the lightness, because a pale fill needs dark text and a dark fill
+ * needs light text; the matching text colours live in the dark block above.
+ *
+ * Values are duplicated from results.html on purpose rather than shared: these
+ * two templates render in different documents and neither imports the other.
+ */
+const TILE_SEVERITIES = ['danger', 'warning', 'success', 'info', 'purple',
+                         'spam', 'phishing', 'malware',
+                         'newsletter', 'promotion', 'legitimate'];
+
+function applyTileTint(el, severity) {
+    if (!el) return;
+    var key = TILE_SEVERITIES.indexOf(severity) > -1 ? severity : 'info';
+    TILE_SEVERITIES.forEach(function (s) {
+        el.classList.remove('is-tile-' + s);
+    });
+    el.classList.add('is-tile-' + key);
+}
+
+// Gmail's remote-image opt-in. park_remote_images() (utils/helpers.py) already
+// parked every remote <img> src behind data-gmail-src; this only reveals them
+// when the reader asks, which is what Gmail does because a remote <img> is a
+// tracking pixel.
+document.addEventListener('DOMContentLoaded', function() {
+    var bar = document.getElementById('imgConsentBar');
+    var btn = document.getElementById('displayImagesBtn');
+    if (!bar) return;
+
+    var blocked = document.querySelectorAll('img[data-gmail-src]');
+    if (blocked.length === 0) return;
+
+    bar.classList.remove('d-none');
+    bar.style.display = 'flex';
+
+    if (btn) {
+        btn.addEventListener('click', function() {
+            document.querySelectorAll('img[data-gmail-src]').forEach(function(img) {
+                img.src = img.getAttribute('data-gmail-src');
+                img.removeAttribute('data-gmail-src');
+                img.removeAttribute('data-gmail-blocked');
+            });
+            bar.classList.add('d-none');
+            bar.style.display = 'none';
+        });
+    }
+});
+
 // Go back to results - close tab and focus on opener
 function goBackToResults() {
     // If opened via window.open (has opener), focus on opener and close
@@ -474,17 +738,17 @@ document.addEventListener('DOMContentLoaded', function() {
         riskScoreBar.style.width = riskScore + '%';
         
         if (riskScore >= 61) {
-            riskScoreCard.style.background = 'linear-gradient(135deg, #fee2e2 0%, #fecaca 100%)';
+            applyTileTint(riskScoreCard, 'danger');
             riskScoreIcon.className = 'fas fa-exclamation-triangle fa-2x text-danger';
             riskScoreBar.className = 'progress-bar bg-danger';
             riskScoreEl.className = 'fw-bold fs-4 text-danger';
         } else if (riskScore >= 41) {
-            riskScoreCard.style.background = 'linear-gradient(135deg, #fef3c7 0%, #fde68a 100%)';
+            applyTileTint(riskScoreCard, 'warning');
             riskScoreIcon.className = 'fas fa-exclamation-triangle fa-2x text-warning';
             riskScoreBar.className = 'progress-bar bg-warning';
             riskScoreEl.className = 'fw-bold fs-4 text-warning';
         } else {
-            riskScoreCard.style.background = 'linear-gradient(135deg, #d1fae5 0%, #a7f3d0 100%)';
+            applyTileTint(riskScoreCard, 'success');
             riskScoreIcon.className = 'fas fa-check-circle fa-2x text-success';
             riskScoreBar.className = 'progress-bar bg-success';
             riskScoreEl.className = 'fw-bold fs-4 text-success';
@@ -502,17 +766,17 @@ document.addEventListener('DOMContentLoaded', function() {
         confidenceBar.style.width = confidence + '%';
         
         if (confidence >= 80) {
-            confidenceCard.style.background = 'linear-gradient(135deg, #d1fae5 0%, #a7f3d0 100%)';
+            applyTileTint(confidenceCard, 'success');
             confidenceIcon.className = 'fas fa-chart-line fa-2x text-success';
             confidenceBar.className = 'progress-bar bg-success';
             confidenceEl.className = 'fw-bold fs-4 text-success';
         } else if (confidence >= 50) {
-            confidenceCard.style.background = 'linear-gradient(135deg, #fef3c7 0%, #fde68a 100%)';
+            applyTileTint(confidenceCard, 'warning');
             confidenceIcon.className = 'fas fa-chart-line fa-2x text-warning';
             confidenceBar.className = 'progress-bar bg-warning';
             confidenceEl.className = 'fw-bold fs-4 text-warning';
         } else {
-            confidenceCard.style.background = 'linear-gradient(135deg, #fee2e2 0%, #fecaca 100%)';
+            applyTileTint(confidenceCard, 'danger');
             confidenceIcon.className = 'fas fa-chart-line fa-2x text-danger';
             confidenceBar.className = 'progress-bar bg-danger';
             confidenceEl.className = 'fw-bold fs-4 text-danger';
@@ -527,15 +791,15 @@ document.addEventListener('DOMContentLoaded', function() {
     if (urgencySpan) {
         const urgencyText = urgencySpan.textContent.trim();
         if (urgencyText.includes('High')) {
-            urgencyCard.style.background = 'linear-gradient(135deg, #fee2e2 0%, #fecaca 100%)';
+            applyTileTint(urgencyCard, 'danger');
             urgencyIcon.className = 'fas fa-fire fa-2x text-danger';
             urgencySpan.className = 'fw-bold fs-4 text-danger';
         } else if (urgencyText.includes('Medium')) {
-            urgencyCard.style.background = 'linear-gradient(135deg, #fef3c7 0%, #fde68a 100%)';
+            applyTileTint(urgencyCard, 'warning');
             urgencyIcon.className = 'fas fa-bolt fa-2x text-warning';
             urgencySpan.className = 'fw-bold fs-4 text-warning';
         } else {
-            urgencyCard.style.background = 'linear-gradient(135deg, #d1fae5 0%, #a7f3d0 100%)';
+            applyTileTint(urgencyCard, 'success');
             urgencyIcon.className = 'fas fa-envelope fa-2x text-success';
             urgencySpan.className = 'fw-bold fs-4 text-success';
         }
@@ -548,14 +812,19 @@ document.addEventListener('DOMContentLoaded', function() {
     
     if (categorySpan) {
         const categoryText = categorySpan.textContent.trim().toLowerCase();
+        // Icon only. The `bg` gradients that used to sit here were a second copy of
+        // the palette with no theme awareness, and being read into inline styles
+        // they could not repaint on a live theme switch. Colour now comes from
+        // the is-tile-* classes; keeping a second, stale copy here is how it
+        // drifted in the first place.
         const categoryInfo = {
-            'not spam': { icon: 'check-circle', bg: 'linear-gradient(135deg, #d1fae5 0%, #a7f3d0 100%)' },
-            'spam': { icon: 'exclamation-triangle', bg: 'linear-gradient(135deg, #fecaca 0%, #fca5a5 100%)' },
-            'promotion': { icon: 'bullhorn', bg: 'linear-gradient(135deg, #fed7aa 0%, #fdba74 100%)' },
-            'legitimate': { icon: 'check-circle', bg: 'linear-gradient(135deg, #d1fae5 0%, #a7f3d0 100%)' },
-            'newsletter': { icon: 'newspaper', bg: 'linear-gradient(135deg, #dbeafe 0%, #bfdbfe 100%)' },
-            'malware': { icon: 'virus', bg: 'linear-gradient(135deg, #ede9fe 0%, #c4b5fd 100%)' },
-            'phishing': { icon: 'skull-crossbones', bg: 'linear-gradient(135deg, #ffe0e0 0%, #ffb3b3 100%)' }
+            'not spam': { icon: 'check-circle' },
+            'spam': { icon: 'exclamation-triangle' },
+            'promotion': { icon: 'bullhorn' },
+            'legitimate': { icon: 'check-circle' },
+            'newsletter': { icon: 'newspaper' },
+            'malware': { icon: 'virus' },
+            'phishing': { icon: 'skull-crossbones' }
         };
         let info = null;
         for (const [key, val] of Object.entries(categoryInfo)) {
@@ -564,13 +833,13 @@ document.addEventListener('DOMContentLoaded', function() {
         if (info) {
             const categoryName = Object.keys(categoryInfo).find(k => categoryText.includes(k)) || '';
             const colorKey = categoryName === 'not spam' ? 'legitimate' : categoryName;
-            categoryCard.style.background = info.bg;
+            applyTileTint(categoryCard, colorKey);
             categoryIcon.className = 'fas fa-' + info.icon + ' fa-2x';
             categoryIcon.style.color = `var(--color-${colorKey})`;
             categorySpan.className = 'fw-bold fs-4';
             categorySpan.style.color = `var(--color-${colorKey})`;
         } else {
-            categoryCard.style.background = 'linear-gradient(135deg, #dbeafe 0%, #bfdbfe 100%)';
+            applyTileTint(categoryCard, 'info');
             categoryIcon.className = 'fas fa-tag fa-2x';
             categoryIcon.style.color = 'var(--color-newsletter)';
             categorySpan.className = 'fw-bold fs-4';
