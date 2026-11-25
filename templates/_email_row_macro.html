@@ -12,6 +12,7 @@
 {% macro email_row(email) %}
                                 <tr class="email-row align-middle" data-type="{{ 'threat' if email.is_spam else 'safe' }}" data-category="{{ email.category }}" data-urgency="{{ email.urgency_score|default(0) }}" data-date="{{ email.sortable_date }}">
                             <td data-label="Subject">
+                                <input type="checkbox" class="action-select" value="{{ email.id }}" data-sender="{{ email.sender|e }}" aria-label="Select {{ email.subject|e }}">
                                 <div class="email-subject-cell">
                                     <div class="d-flex align-items-start">
                                         <div class="category-emoji me-2 fs-5">

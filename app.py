@@ -2496,6 +2496,7 @@ def results_page():
                                current_scope=scope, current_view=view_filter,
                                scan_total=scan_total,
                                scope_label=describe_scope(session.get('scan_scope')),
+                               action_write_access=_has_write_access(),
                                **meta)
     except Exception as e:
         logger.error(f"Error in results_page: {e}")
@@ -2675,6 +2676,7 @@ def last_scan_page():
                                current_scope='current', current_view=view_filter,
                                scan_total=scan_total,
                                scope_label=describe_scope(session.get('scan_scope')),
+                               action_write_access=_has_write_access(),
                                **meta)
     except Exception as e:
         logger.error(f"Error in last_scan_page: {e}")
@@ -3209,6 +3211,14 @@ def _action_client(user_email):
     if 'https://www.googleapis.com/auth/gmail.modify' not in scopes:
         return None
     return GmailActionClient(GmailClient(token))
+
+
+def _has_write_access(user_email=None):
+    """Safe check for UI state. Never raises into a page render."""
+    try:
+        return _action_client(user_email or get_user_email()) is not None
+    except Exception:
+        return False
 
 
 def _action_payload(data):
