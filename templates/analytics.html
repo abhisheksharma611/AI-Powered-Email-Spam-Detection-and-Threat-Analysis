@@ -1592,7 +1592,7 @@ main { overflow-x: clip; }
     function runSelected(selected, button) {
         button.disabled = true;
         button.textContent = 'Applying…';
-        let done = 0, failed = 0;
+        let done = 0, failed = 0, lastReason = '';
         selected.forEach(box => box.value.split(',').filter(Boolean).forEach(emailId => {
             post('/actions/consent', {
                 email_id: emailId, action: pending.action,
@@ -1601,11 +1601,12 @@ main { overflow-x: clip; }
                 if (!consent.ok || !consent.data.token) throw new Error('consent');
                 return post('/actions/execute', {token: consent.data.token});
             }).then(result => {
-                if (result.ok && result.data.ok) done += 1; else failed += 1;
-            }).catch(() => { failed += 1; }).finally(() => {
+                if (result.ok && result.data.ok) done += 1;
+                else { failed += 1; lastReason = (result.data && result.data.reason) || 'action failed'; }
+            }).catch(error => { failed += 1; lastReason = error.message || 'action failed'; }).finally(() => {
                 const total = selected.reduce((n, b) => n + b.value.split(',').filter(Boolean).length, 0);
                 if (done + failed === total) {
-                    review.textContent = done + ' action(s) applied' + (failed ? ', ' + failed + ' failed.' : '.');
+                    review.textContent = done + ' action(s) applied' + (failed ? ', ' + failed + ' failed: ' + lastReason : '.');
                     button.disabled = false;
                     button.textContent = 'Consent and run';
                     refresh();

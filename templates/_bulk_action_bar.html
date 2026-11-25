@@ -1,8 +1,7 @@
-{# Shared bulk action bar for Results and the Analytics sender queue.
-   Context: selected_count (int), write_access (bool). Nothing executes until
-   the user reviews and consents. #}
+{# Shared bulk action bar for Results and Analytics. Light toolbar that sits
+   inside the same card as the table. Nothing executes until review + consent. #}
 {% set blocked = 'disabled' if not selected_count or not write_access else '' %}
-<div class="bulk-action-bar" data-bulk-bar>
+<div class="bulk-toolbar bulk-action-bar" data-bulk-bar>
   <span class="bulk-action-state" data-bulk-state>
     {% if not write_access %}
       Write access required
@@ -13,14 +12,15 @@
     {% endif %}
   </span>
 
-  <button type="button" class="action-btn" data-bulk-action="label" data-bulk-target="THREAT" {{ blocked|safe }}>Label as threat</button>
-  <button type="button" class="action-btn" data-bulk-action="quarantine" data-bulk-target="INBOX" {{ blocked|safe }}>Quarantine</button>
-  <button type="button" class="action-btn" data-bulk-action="block_sender" {{ blocked|safe }}>Block sender</button>
-  <button type="button" class="action-btn action-danger" data-bulk-action="delete" {{ blocked|safe }}>Delete (24h)</button>
-  <button type="button" class="action-btn" data-review-selected {{ blocked|safe }}>Review selected</button>
-
-  {% if not write_access %}
-    <button type="button" class="action-retry" data-action="reconnect">Reconnect</button>
-  {% endif %}
+  <div class="bulk-toolbar-actions">
+    <button type="button" class="btn btn-sm btn-outline-primary" data-bulk-action="label" data-bulk-target="THREAT" {{ blocked|safe }}>Label as threat</button>
+    <button type="button" class="btn btn-sm btn-outline-primary" data-bulk-action="quarantine" data-bulk-target="INBOX" {{ blocked|safe }}>Quarantine</button>
+    <button type="button" class="btn btn-sm btn-outline-primary" data-bulk-action="block_sender" {{ blocked|safe }}>Block sender</button>
+    <button type="button" class="btn btn-sm btn-outline-danger" data-bulk-action="delete" {{ blocked|safe }}>Delete (24h)</button>
+    <button type="button" class="btn btn-sm btn-primary" data-review-selected {{ blocked|safe }}>Review selected</button>
+    {% if not write_access %}
+      <button type="button" class="btn btn-sm btn-warning" data-action="reconnect">Reconnect</button>
+    {% endif %}
+  </div>
   <span class="bulk-review" data-bulk-review hidden></span>
 </div>

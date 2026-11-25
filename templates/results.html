@@ -3667,6 +3667,7 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         let done = 0;
         let failed = 0;
+        let lastReason = '';
         selected.forEach(box => {
             post('/actions/consent', {
                 email_id: box.value, action: pending.action,
@@ -3677,10 +3678,11 @@ document.addEventListener('DOMContentLoaded', function() {
                     token: consent.data.token, confirm_text: confirmText
                 });
             }).then(result => {
-                if (result.ok && result.data.ok) done += 1; else failed += 1;
-            }).catch(() => { failed += 1; }).finally(() => {
+                if (result.ok && result.data.ok) done += 1;
+                else { failed += 1; lastReason = (result.data && result.data.reason) || 'action failed'; }
+            }).catch(error => { failed += 1; lastReason = error.message || 'action failed'; }).finally(() => {
                 if (done + failed === selected.length) {
-                    review.textContent = done + ' action(s) applied' + (failed ? ', ' + failed + ' failed.' : '.');
+                    review.textContent = done + ' action(s) applied' + (failed ? ', ' + failed + ' failed: ' + lastReason : '.');
                     button.disabled = false;
                     button.textContent = 'Consent and run';
                     refresh();

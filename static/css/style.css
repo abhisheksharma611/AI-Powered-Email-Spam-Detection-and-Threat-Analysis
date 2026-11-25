@@ -2757,16 +2757,24 @@ footer .container .row {
 .action-history-status { font-family: var(--font-mono, monospace); color: #f59e0b; }
 .action-history-reason { color: #93a4bb; }
 
-.bulk-action-bar {
-    margin: 0 0 0.75rem;
-    padding: 0.6rem 0.75rem;
-    background: #0f1b2d;
-    border: 1px solid #1e3350;
+/* Light toolbar inside the page's own card, not a separate dark console. */
+.bulk-toolbar, .bulk-action-bar {
+    margin: 0 0 1rem;
+    padding: 0.75rem 0.9rem;
+    background: #eef4ff;
+    border: 1px solid #cbd5e1;
     border-radius: 8px;
+    color: #1e293b;
 }
 
-.bulk-action-state { font-size: 0.8rem; color: #b6c2d2; margin-right: auto; }
-.bulk-review { flex-basis: 100%; margin: 0; }
+.bulk-toolbar { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+.bulk-toolbar-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-left: auto; }
+.bulk-toolbar .btn { min-height: 44px; font-size: 0.82rem; }
+.bulk-toolbar .btn:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+.bulk-toolbar .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.bulk-action-state { font-size: 0.82rem; color: #334155; font-weight: 600; }
+.bulk-review { flex-basis: 100%; margin: 0; font-size: 0.82rem; color: #1e293b; }
 
 .action-select { margin-right: 0.4rem; }
 
@@ -2821,36 +2829,16 @@ footer .container .row {
     .explanation-retry { display: none; }
 }
 
-/* ── Sender review queue ───────────────────────────────────────────────── */
-.sender-queue {
-    margin-top: 1.5rem;
-    padding: 1rem 1.1rem;
-    background: #0f1b2d;
-    border: 1px solid #1e3350;
-    border-radius: 8px;
-    color: #e6edf7;
+/* ── Sender review queue: same card/table language as Analytics ─────────── */
+.sender-queue .an-head h5 { font-size: 0.95rem; }
+.sender-queue .an-body { padding: 1rem; }
+.sender-queue .sender-table th:first-child { width: 8%; }
+.sender-queue .sender-table td.mono {
+    font-family: var(--font-mono, monospace);
+    font-size: 0.82rem;
+    color: #1e293b;
 }
-
-.sender-queue h3 { font-size: 1.05rem; margin-bottom: 0.75rem; }
-.sender-queue .mono { font-family: var(--font-mono, monospace); font-size: 0.82rem; }
-.sender-queue .an-table th {
-    border-bottom: 1px solid #2f4a6d;
-    color: #cbd5e1;
-    background: #16263d;
-}
-
-.sender-queue .an-table td {
-    border-bottom: 1px solid #1e3350;
-    color: #e6edf7;
-}
-
-.sender-queue .an-table .num { color: #e6edf7; }
-.sender-queue .queue-empty { font-size: 0.86rem; color: #b6c2d2; margin: 0.75rem 0; }
 .sender-select { min-height: 44px; min-width: 24px; }
-
-@media print {
-    .sender-queue { background: #fff; color: #111; border: 1px solid #999; }
-}
 
 /* ── Service status ─────────────────────────────────────────────────────── */
 .service-status {
