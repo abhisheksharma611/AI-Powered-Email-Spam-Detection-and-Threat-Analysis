@@ -1,0 +1,12 @@
+{# AI explanation for one email. Failure is explicit: no short summary is
+   substituted, and the only action offered is Retry. #}
+<div class="explanation-panel" id="explanationPanel" data-email-id="{{ email_id }}">
+  {% if ai_available %}
+    <div class="explanation-body" id="modalExplanation">{{ explanation_summary }}</div>
+  {% else %}
+    <div class="explanation-unavailable">
+      <span class="explanation-status">AI explanation unavailable</span>
+      <button type="button" class="explanation-retry" data-retry-explanation>Retry</button>
+    </div>
+  {% endif %}
+</div>

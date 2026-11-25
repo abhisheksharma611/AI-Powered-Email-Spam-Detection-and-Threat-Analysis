@@ -26,7 +26,8 @@ from utils.mail_actions import (GmailActionClient, request_consent,
                                 execute_action, undo_action, list_audit)
 from models.predictor import Predictor
 from models.email_model import (db, Email, SenderReputation, OAuthStore,
-                                ScanSession, DomainReputation, AttachmentScan)
+                                ScanSession, DomainReputation, AttachmentScan,
+                                MailActionAudit, ActionUndo)
 from utils.helpers import (
     calculate_urgency, learn_keywords_from_email, apply_adaptive_keyword_boost,
     build_risk_breakdown, generate_explanation_summary, get_matched_learned_keywords,
@@ -2936,6 +2937,28 @@ def api_last_scan():
 
 # ── Email View ─────────────────────────────────────────────────────────────────
 
+def _resolve_explanation(record, subject, body, category, confidence, sender):
+    """Return (text, available). Never falls back to the short summary here.
+
+    The detail view shows a retry state when unavailable; a cached long story
+    is reused until the category changes and invalidates it.
+    """
+    if record.ai_explanation:
+        return record.ai_explanation, True
+    text = generate_ai_explanation(
+        subject, body, category, confidence, sender=sender,
+        variant_key=str(record.id),
+        risk_breakdown=record.risk_breakdown or {},
+        domain_evidence=(record.risk_breakdown or {}).get('domain_evidence'),
+        attachment_findings=(record.risk_breakdown or {}).get('attachment_findings'),
+    )
+    if not text:
+        return None, False
+    record.ai_explanation = text
+    record.ai_explanation_generated_at = datetime.utcnow()
+    return text, True
+
+
 @app.route('/email/<email_id>')
 @login_required
 @rate_limit(max_req=20, window=60)
@@ -3000,37 +3023,49 @@ def view_email(email_id):
             'body_text': full['body_text'], 'body_type': full['body_type'], 'snippet': full['snippet'],
         }
 
-        # AI explanation is generated ONCE per email and cached in the DB;
-        # every subsequent open serves the stored explanation (stable, instant).
-        if record.ai_explanation:
-            analysis['explanation_summary'] = record.ai_explanation
-        else:
-            ai_exp = generate_ai_explanation(
-                email_data.get('subject', ''), email_data.get('body_text', email_data.get('snippet', '')),
-                analysis.get('category', 'unknown'), analysis.get('confidence', 0.0),
-                sender=full.get('sender_display') or record.sender or '',
-                variant_key=str(record.id),
-                risk_breakdown=record.risk_breakdown or {},
-                domain_evidence=(record.risk_breakdown or {}).get('domain_evidence'),
-                attachment_findings=(record.risk_breakdown or {}).get(
-                    'attachment_findings'),
-            )
-            if ai_exp:
-                record.ai_explanation = ai_exp
-                record.ai_explanation_generated_at = datetime.utcnow()
-                try:
-                    db.session.commit()
-                except Exception:
-                    db.session.rollback()
-                    logger.warning('Failed to cache AI explanation for email %s', email_id)
-                analysis['explanation_summary'] = ai_exp
-            # else: AI failed/timed out — fall back to the rule-based summary
-            # already stored in analysis; the cache stays empty so the next
-            # open retries generation (self-healing).
+        # AI explanation is generated ONCE per email and cached in the DB.
+        # On failure the detail view shows a retry state only; it never shows
+        # the short rule-based summary as if it were the AI explanation.
+        ai_text, ai_available = _resolve_explanation(
+            record,
+            email_data.get('subject', ''),
+            email_data.get('body_text', email_data.get('snippet', '')),
+            analysis.get('category', 'unknown'),
+            analysis.get('confidence', 0.0),
+            full.get('sender_display') or record.sender or '',
+        )
+        analysis['explanation_summary'] = ai_text or ''
+        analysis['ai_available'] = ai_available
+        if ai_available:
+            try:
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+                logger.warning('Failed to cache AI explanation for email %s', email_id)
+
+        # Action panel context. Undo tokens are read from the undo table, never
+        # from the audit row's consent token, so a used token cannot be replayed.
+        action_rows = []
+        try:
+            owner = get_user_email()
+            for row in list_audit(owner):
+                if row.get('email_id') != email_id:
+                    continue
+                undo = ActionUndo.query.filter_by(audit_id=row['id'],
+                                                  state='active').first()
+                row['undo_token'] = undo.token if undo else None
+                action_rows.append(row)
+            write_access = _action_client(owner) is not None
+        except Exception as e:
+            logger.warning('Could not build action panel: %s', e)
+            write_access = False
 
         if is_ajax:
-            return jsonify({'success': True, 'email': email_data, 'analysis': analysis})
-        return render_template('email_view.html', email=email_data, analysis=analysis, user=current_user)
+            return jsonify({'success': True, 'email': email_data, 'analysis': analysis,
+                            'write_access': write_access, 'audit_rows': action_rows})
+        return render_template('email_view.html', email=email_data, analysis=analysis,
+                               user=current_user, action_write_access=write_access,
+                               action_audit_rows=action_rows)
     except Exception as e:
         logger.error(f"Error in view_email: {e}")
         return err_resp('An error occurred while loading the email', 500)
@@ -3131,6 +3166,29 @@ def analysis_status(task_id):
         'status': task.get('status', 'Unknown'), 'complete': task.get('complete', False),
         'error': task.get('error'),
     })
+
+
+@app.route('/api/regenerate_explanation/<email_id>', methods=['POST'])
+@login_required
+def regenerate_explanation(email_id):
+    """Drop the cached explanation and try again. Failure stays explicit."""
+    record = Email.query.filter_by(id=email_id,
+                                   user_email=get_user_email()).first_or_404()
+    record.ai_explanation = None
+    record.ai_explanation_generated_at = None
+    text, available = _resolve_explanation(
+        record, record.subject or '', record.body or record.snippet or '',
+        record.category or 'unknown', record.confidence or 0.0,
+        record.sender or '')
+    if not available:
+        db.session.rollback()
+        return jsonify({'ok': False, 'reason': 'ai_unavailable'}), 503
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        return jsonify({'ok': False, 'reason': 'cache_failed'}), 500
+    return jsonify({'ok': True, 'explanation': text})
 
 
 # ── Mail actions: review, consent, execute, undo, audit ────────────────────────

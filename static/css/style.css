@@ -2685,3 +2685,138 @@ footer .container .row {
     .signal-value, .signal-sub, .signal-empty { color: #111; }
     .signal-retry { display: none; }
 }
+
+/* ========================================
+   MAILBOX ACTIONS — CONSENT CONSOLE
+   ======================================== */
+
+.action-panel {
+    margin-top: 1rem;
+    padding: 1rem 1.1rem;
+    background: #0f1b2d;
+    border: 1px solid #1e3350;
+    border-left: 3px solid #f59e0b;
+    border-radius: 8px;
+    color: #e6edf7;
+}
+
+.action-panel-title {
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #f59e0b;
+    margin-bottom: 0.5rem;
+}
+
+.action-intro { font-size: 0.82rem; color: #b6c2d2; margin-bottom: 0.75rem; }
+
+.action-empty { font-size: 0.82rem; color: #b6c2d2; font-style: italic; }
+
+.action-buttons, .bulk-action-bar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+
+.action-btn {
+    padding: 0.35rem 0.7rem;
+    font-size: 0.78rem;
+    color: #e6edf7;
+    background: #1e3350;
+    border: 1px solid #2f4a6d;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.action-btn:hover { border-color: #f59e0b; }
+
+.action-btn.action-danger { color: #fca5a5; border-color: #7f1d1d; }
+
+.action-retry, .action-undo {
+    padding: 0.25rem 0.6rem;
+    font-size: 0.75rem;
+    color: #f59e0b;
+    background: transparent;
+    border: 1px solid #f59e0b;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.action-review, .action-confirm, .bulk-review {
+    margin: 0.5rem 0;
+    padding: 0.6rem 0.75rem;
+    font-size: 0.82rem;
+    background: #16263d;
+    border: 1px solid #2f4a6d;
+    border-radius: 4px;
+}
+
+.action-confirm label { display: block; }
+.action-confirm input { margin-left: 0.4rem; }
+
+.action-history { list-style: none; padding: 0; margin: 0; }
+.action-history li { display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0.3rem 0; border-bottom: 1px solid #1e3350; }
+.action-history-name { font-weight: 600; }
+.action-history-status { font-family: var(--font-mono, monospace); color: #f59e0b; }
+.action-history-reason { color: #93a4bb; }
+
+.bulk-action-bar {
+    margin: 0 0 0.75rem;
+    padding: 0.6rem 0.75rem;
+    background: #0f1b2d;
+    border: 1px solid #1e3350;
+    border-radius: 8px;
+}
+
+.bulk-action-state { font-size: 0.8rem; color: #b6c2d2; margin-right: auto; }
+.bulk-review { flex-basis: 100%; margin: 0; }
+
+.action-select { margin-right: 0.4rem; }
+
+@media print {
+    .action-panel, .bulk-action-bar { background: #fff; color: #111; border: 1px solid #999; }
+    .action-btn, .action-retry, .action-undo, .action-select { display: none; }
+}
+
+/* ── AI explanation ─────────────────────────────────────────────────────── */
+.explanation-panel {
+    margin-top: 1rem;
+    padding: 1rem 1.1rem;
+    background: #0f1b2d;
+    border: 1px solid #1e3350;
+    border-radius: 8px;
+    color: #e6edf7;
+}
+
+.explanation-body {
+    font-size: 0.92rem;
+    line-height: 1.6;
+    max-width: 72ch;
+    overflow-wrap: anywhere;
+}
+
+.explanation-unavailable {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.explanation-status { font-size: 0.86rem; color: #b6c2d2; }
+
+.explanation-retry {
+    min-height: 44px;
+    padding: 0.4rem 0.9rem;
+    font-size: 0.8rem;
+    color: #0f1b2d;
+    background: #f59e0b;
+    border: 1px solid #f59e0b;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.explanation-retry:hover { background: #d97706; }
+.explanation-retry:focus-visible { outline: 2px solid #e6edf7; outline-offset: 2px; }
+.explanation-retry:disabled { opacity: 0.55; cursor: wait; }
+
+@media print {
+    .explanation-panel { background: #fff; color: #111; border: 1px solid #999; }
+    .explanation-retry { display: none; }
+}
