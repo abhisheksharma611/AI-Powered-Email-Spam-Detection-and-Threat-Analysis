@@ -23,6 +23,7 @@ EXECUTABLE_EXTENSIONS = frozenset({
     '.jar', '.hta', '.lnk', '.dll',
 })
 _SUPPORTED = frozenset({'.pdf', '.docx', '.txt'})
+_IMAGE_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'})
 _LURE_RE = re.compile(
     r'verify your (?:account|password|identity)|enter your (?:password|card)'
     r'|enable (?:content|macros)|update your (?:account|password|billing)',
@@ -33,6 +34,8 @@ _SCRIPT_RE = re.compile(r'<script|onerror\s*=|javascript\s*:', re.IGNORECASE)
 def extract_text(filename, data):
     """Return (text, status). status is ok, empty, unsupported or corrupt."""
     extension = os.path.splitext(str(filename or ''))[1].lower()
+    if extension in _IMAGE_EXTS:
+        return '', 'image_only'
     if extension not in _SUPPORTED:
         return '', 'unsupported'
     try:
@@ -66,6 +69,9 @@ def strip_script(text):
 def analyze_attachments(attachments, prepare=None):
     """Build one bounded attachment signal. Always returns a dict, never raises."""
     items = list(attachments or [])
+    if prepare is None:
+        from utils.gmail_client import prepare_for_model
+        prepare = prepare_for_model
     findings = []
     reasons = []
     snippets = []
@@ -81,6 +87,8 @@ def analyze_attachments(attachments, prepare=None):
         extension = os.path.splitext(filename)[1].lower()
         text, status = extract_text(filename, data)
         finding = {'filename': filename, 'status': status, 'extension': extension}
+        if status == 'image_only':
+            reasons.append('Image content needs OCR; not classified')
         # File type is a signal on its own: an .exe needs no readable text.
         if extension in EXECUTABLE_EXTENSIONS:
             boost += 5
@@ -90,6 +98,8 @@ def analyze_attachments(attachments, prepare=None):
             scanned += 1
             had_script = bool(_SCRIPT_RE.search(text))
             clean = strip_script(text)
+            finding['prepared_text'] = (
+                prepare(clean[:MAX_TEXT_CHARS]) if clean else '')
             prepared.append(clean[:MAX_TEXT_CHARS])
             snippets.append(clean[:MAX_SNIPPET_CHARS])
             if had_script:
@@ -103,9 +113,6 @@ def analyze_attachments(attachments, prepare=None):
         findings.append(finding)
 
     boost = min(boost, ATTACHMENT_BOOST_CAP)
-    if prepare is None:
-        from utils.gmail_client import prepare_for_model
-        prepare = prepare_for_model
     raw = ' '.join(prepared)[:MAX_TEXT_CHARS]
 
     if scanned:
@@ -125,3 +132,39 @@ def analyze_attachments(attachments, prepare=None):
         'status': status,
         'reasons': reasons,
     }
+
+
+def classify_attachments(findings, predictor=None):
+    """Classify each readable attachment through the shared predictor.
+
+    Every result is bounded and neutral on failure; an image or unreadable file
+    cannot be given a category from content that was never extracted.
+    """
+    rows = []
+    for finding in findings or []:
+        row = {
+            'filename': finding.get('filename', ''),
+            'status': finding.get('status', 'unavailable'),
+            'category': None, 'confidence': 0, 'risk_score': 0, 'words': 0,
+        }
+        text = finding.get('prepared_text') or ''
+        if finding.get('status') != 'ok' or not text:
+            rows.append(row)
+            continue
+        row['words'] = len(text.split())
+        try:
+            result = (predictor or _default_predictor()).predict_single(text)
+            row['category'] = result.get('category')
+            row['confidence'] = result.get('confidence', 0)
+            row['risk_score'] = result.get('risk_score', 0)
+        except Exception as exc:
+            logger.debug('Attachment classification failed for %s: %s',
+                         finding.get('filename'), exc)
+        rows.append(row)
+    return rows
+
+
+def _default_predictor():
+    from models.predictor import Predictor
+    return Predictor()
+

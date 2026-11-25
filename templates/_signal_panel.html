@@ -28,6 +28,13 @@
       {% else %}
         <span class="signal-value">{{ af.count|default(0) }} file(s) scanned</span>
         <span class="signal-sub">{{ (af.snippet|default(''))[:120] }}</span>
+        {% for item in af.classifications|default([]) %}
+          {% if item.category %}
+            <span class="signal-sub">{{ item.filename }}: {{ item.category }} at {{ item.confidence|default(0)|int }}% · risk {{ item.risk_score|default(0) }}</span>
+          {% elif item.status == 'image_only' %}
+            <span class="signal-sub">{{ item.filename }}: image, not classified (OCR required)</span>
+          {% endif %}
+        {% endfor %}
       {% endif %}
     </div>
   </div>

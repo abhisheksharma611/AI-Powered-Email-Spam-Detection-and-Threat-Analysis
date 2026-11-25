@@ -356,6 +356,9 @@ class AttachmentScan(db.Model):
     lure = db.Column(db.Boolean, default=False)
     signal_boost = db.Column(db.Integer, default=0)
     snippet = db.Column(db.Text, nullable=True)
+    category = db.Column(db.String(50), nullable=True)
+    confidence = db.Column(db.Float, nullable=True)
+    risk_score = db.Column(db.Integer, nullable=True)
 
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -370,7 +373,8 @@ class AttachmentScan(db.Model):
             'extension': self.extension, 'status': self.status,
             'executable': self.executable, 'script': self.script,
             'lure': self.lure, 'signal_boost': self.signal_boost,
-            'snippet': self.snippet,
+            'snippet': self.snippet, 'category': self.category,
+            'confidence': self.confidence, 'risk_score': self.risk_score,
             'created_at': self.created_at.isoformat() if self.created_at else None,
         }
 

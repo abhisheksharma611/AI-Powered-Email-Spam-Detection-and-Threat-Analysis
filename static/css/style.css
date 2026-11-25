@@ -2769,12 +2769,27 @@ footer .container .row {
 
 .bulk-toolbar { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
 .bulk-toolbar-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-left: auto; }
-.bulk-toolbar .btn { min-height: 44px; font-size: 0.82rem; }
+.bulk-toolbar .btn {
+    min-height: 40px;
+    height: 40px;
+    padding: 0 0.75rem;
+    font-size: 0.8rem;
+    line-height: 1.2;
+}
 .bulk-toolbar .btn:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
 .bulk-toolbar .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .bulk-action-state { font-size: 0.82rem; color: #334155; font-weight: 600; }
-.bulk-review { flex-basis: 100%; margin: 0; font-size: 0.82rem; color: #1e293b; }
+.bulk-review {
+    flex-basis: 100%;
+    margin: 0;
+    padding: 0.6rem 0.75rem;
+    font-size: 0.82rem;
+    color: #1e293b;
+    background: #e8f0fe;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+}
 
 .action-select { margin-right: 0.4rem; }
 

@@ -23,7 +23,7 @@ from utils.gmail_client import (GmailClient, prepare_for_model, GmailFetchError,
                                 last_fetch_status)
 from utils.ai_explanation import generate_ai_explanation
 from utils.domain_intel import analyze_domain, extract_sender_domain
-from utils.attachment_intel import analyze_attachments
+from utils.attachment_intel import analyze_attachments, classify_attachments
 from utils.mail_actions import (GmailActionClient, request_consent,
                                 execute_action, undo_action, list_audit)
 from models.predictor import Predictor
@@ -754,6 +754,12 @@ def _persist_signal_evidence(session, email_id, user_email, domain_signal,
             row.lure = bool(finding.get('lure'))
             row.signal_boost = int(attachment_info.get('attachment_boost') or 0)
             row.snippet = (attachment_info.get('snippet') or '')[:300]
+            classified = next(
+                (c for c in (attachment_info.get('classifications') or [])
+                 if c.get('filename') == filename), {})
+            row.category = classified.get('category')
+            row.confidence = classified.get('confidence')
+            row.risk_score = classified.get('risk_score')
     except Exception as e:
         logger.warning('Could not stage signal evidence for %r: %s', email_id, e)
 
@@ -823,6 +829,10 @@ def _prepare_email_data(emails):
                                 'snippet': '', 'prepared_text': '',
                                 'attachment_boost': 0, 'status': 'empty',
                                 'reasons': []})
+        # Each readable file is classified through the same predictor as the
+        # body. Images have no extracted text, so they stay unclassified.
+        attachment_findings['classifications'] = classify_attachments(
+            attachment_findings['findings'], predictor=predictor)
         metadata.append({
             'index': i,
             'id': em.get('id', f'email_{i}'),

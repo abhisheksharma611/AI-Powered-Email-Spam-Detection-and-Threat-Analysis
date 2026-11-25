@@ -538,7 +538,8 @@ class GmailClient:
                 if not attachment_id or not filename:
                     continue
                 lower = filename.lower()
-                if not lower.endswith(('.pdf', '.docx', '.txt')):
+                if not lower.endswith(('.pdf', '.docx', '.txt', '.png',
+                                       '.jpg', '.jpeg', '.gif', '.webp')):
                     continue
                 if len(refs) == 5:
                     return
