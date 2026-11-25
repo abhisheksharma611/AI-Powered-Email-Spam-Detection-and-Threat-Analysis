@@ -1,0 +1,37 @@
+{# Measured service state. Never shows invented uptime or performance numbers. #}
+<section class="service-status" aria-labelledby="serviceStatusTitle">
+  <h3 id="serviceStatusTitle">Service status</h3>
+  <div class="status-grid">
+    <div class="status-item">
+      <span class="status-label">Local model</span>
+      {% if service_status.ollama == 'ready' %}
+        <span class="status-value">Ready</span>
+      {% else %}
+        <span class="status-value status-warning">Not running</span>
+        <button type="button" class="status-retry" data-service-retry>Retry</button>
+      {% endif %}
+    </div>
+    <div class="status-item">
+      <span class="status-label">Gmail</span>
+      {% if service_status.gmail == 'throttled' %}
+        <span class="status-value status-warning">Gmail throttled — retry in {{ service_status.retry_after }}s</span>
+        <button type="button" class="status-retry" data-service-retry>Retry</button>
+      {% else %}
+        <span class="status-value">Ready</span>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<script>
+document.addEventListener('click', function (event) {
+    const button = event.target.closest('[data-service-retry]');
+    if (!button) return;
+    button.disabled = true;
+    button.textContent = 'Checking…';
+    fetch('/api/service_status', {headers: {'X-Requested-With': 'XMLHttpRequest'}})
+        .then(response => response.json())
+        .then(() => window.location.reload())
+        .catch(() => { button.disabled = false; button.textContent = 'Retry'; });
+});
+</script>

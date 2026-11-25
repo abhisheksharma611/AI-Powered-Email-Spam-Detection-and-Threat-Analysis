@@ -3298,7 +3298,7 @@ function bindRowHandlers() {
         row.style.cursor = 'pointer';
         row.addEventListener('click', function(e) {
             // Don't trigger if clicking on a link or button
-            if (e.target.tagName === 'A' || e.target.closest('a') || e.target.tagName === 'BUTTON' || e.target.closest('button')) {
+            if (e.target.tagName === 'A' || e.target.closest('a') || e.target.tagName === 'BUTTON' || e.target.closest('button') || e.target.tagName === 'INPUT' || e.target.closest('input')) {
                 return;
             }
             

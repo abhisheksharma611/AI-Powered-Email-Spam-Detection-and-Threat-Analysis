@@ -1,5 +1,6 @@
 import os
 import re
+import requests
 import logging
 import warnings
 import secrets
@@ -18,7 +19,8 @@ from flask_migrate import Migrate
 
 from config import config
 from utils.auth import init_oauth
-from utils.gmail_client import GmailClient, prepare_for_model, GmailFetchError
+from utils.gmail_client import (GmailClient, prepare_for_model, GmailFetchError,
+                                last_fetch_status)
 from utils.ai_explanation import generate_ai_explanation
 from utils.domain_intel import analyze_domain, extract_sender_domain
 from utils.attachment_intel import analyze_attachments
@@ -1532,6 +1534,28 @@ def logout():
 
 # ── Dashboard ─────────────────────────────────────────────────────────────────
 
+def _ollama_status():
+    """Check the local Ollama HTTP endpoint. No start, no model download."""
+    try:
+        response = requests.get(
+            os.environ.get('OLLAMA_BASE_URL', 'http://localhost:11434').rstrip('/')
+            + '/api/tags', timeout=2)
+        return 'ready' if response.status_code == 200 else 'offline'
+    except Exception:
+        return 'offline'
+
+
+def _build_service_status():
+    """Measured service state only; no invented uptime or performance numbers."""
+    gmail = last_fetch_status()
+    return {
+        'ollama': _ollama_status(),
+        'gmail': 'throttled' if gmail['throttled'] else 'ready',
+        'retry_after': int(gmail['retry_after'] or 0),
+        'failed': int(gmail['failed'] or 0),
+    }
+
+
 @app.route('/dashboard')
 @login_required
 def dashboard():
@@ -1546,7 +1570,8 @@ def dashboard():
         current_date = now.strftime('%A, %B %d, %Y')
     return render_template('dashboard.html', user=current_user, greeting=greeting,
                            greeting_emoji=emoji,
-                           current_time=current_time, current_date=current_date)
+                           current_time=current_time, current_date=current_date,
+                           service_status=_build_service_status())
 
 
 # ── Analytics ─────────────────────────────────────────────────────────────────
@@ -3214,6 +3239,13 @@ def analysis_status(task_id):
         'status': task.get('status', 'Unknown'), 'complete': task.get('complete', False),
         'error': task.get('error'),
     })
+
+
+@app.route('/api/service_status', methods=['GET'])
+@login_required
+def service_status():
+    """Current Ollama and Gmail state, for the Dashboard Retry controls."""
+    return jsonify(_build_service_status())
 
 
 @app.route('/api/regenerate_explanation/<email_id>', methods=['POST'])

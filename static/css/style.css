@@ -2841,3 +2841,40 @@ footer .container .row {
 @media print {
     .sender-queue { background: #fff; color: #111; border: 1px solid #999; }
 }
+
+/* ── Service status ─────────────────────────────────────────────────────── */
+.service-status {
+    margin-top: 1.5rem;
+    padding: 1rem 1.1rem;
+    background: #0f1b2d;
+    border: 1px solid #1e3350;
+    border-radius: 8px;
+    color: #e6edf7;
+}
+
+.service-status h3 { font-size: 1.05rem; margin-bottom: 0.75rem; }
+.status-grid { display: flex; flex-wrap: wrap; gap: 1.5rem; }
+.status-item { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.status-label { font-size: 0.72rem; text-transform: uppercase; color: #93a4bb; }
+.status-value { font-size: 0.86rem; font-variant-numeric: tabular-nums; }
+.status-warning { color: #f59e0b; }
+
+.status-retry {
+    min-height: 44px;
+    padding: 0.35rem 0.8rem;
+    font-size: 0.78rem;
+    color: #0f1b2d;
+    background: #f59e0b;
+    border: 1px solid #f59e0b;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.status-retry:hover { background: #d97706; }
+.status-retry:focus-visible { outline: 2px solid #e6edf7; outline-offset: 2px; }
+.status-retry:disabled { opacity: 0.55; cursor: wait; }
+
+@media print {
+    .service-status { background: #fff; color: #111; border: 1px solid #999; }
+    .status-retry { display: none; }
+}

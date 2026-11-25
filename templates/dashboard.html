@@ -179,11 +179,11 @@
                         </div>
                         <div class="col-6 col-md-4">
                             <span class="badge bg-warning text-dark me-2">⚠️ Medium</span>
-                            <small class="text-active">41-60</small>
+                            <small class="text-active">41-69</small>
                         </div>
                         <div class="col-6 col-md-4">
                             <span class="badge bg-danger me-2">🔴 High</span>
-                            <small class="text-active">61-100</small>
+                            <small class="text-active">70-100</small>
                         </div>
                     </div>
                 </div>
@@ -339,7 +339,7 @@
         <div class="modal-content">
             <div class="modal-header bg-primary text-white">
                 <h5 class="modal-title">
-                    <i class="fas fa-file-alt"></i> Text Analysis <span class="badge bg-success ms-2">Laya</span>
+                    <i class="fas fa-file-alt"></i> AI Text Analysis
                 </h5>
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
             </div>
@@ -380,7 +380,7 @@
                     <div class="col-md-7">
                         <div id="analysisResults" style="display: none;">
                             <div class="d-flex justify-content-between align-items-center mb-3">
-                                <h6 class="mb-0">Analysis Results <span class="badge bg-success">Laya</span></h6>
+                                <h6 class="mb-0">Analysis Results:</h6>
                                 <button type="button" class="btn btn-outline-primary btn-sm" id="analyzeAgainBtn">
                                     <i class="fas fa-redo"></i> Analyze Again
                                 </button>
@@ -521,6 +521,139 @@
 #scanScopeModal #scanSummaryModal { color: #495057; }
 #scanScopeModal .modal-footer .btn-outline-secondary { color: #212529; }
 #scanScopeModal .modal-footer .btn-outline-secondary:hover { color: #0b3a5d; }
+
+/* ── Dark mode: modal surfaces ──────────────────────────────────────
+   style.css darkens body, cards and tables under prefers-color-scheme,
+   but deliberately leaves .modal-content light ("Modals keep a LIGHT
+   background in both themes"). That call was made when the only thing
+   inside a modal was an alert: a dark alert on a white panel was
+   unreadable. It does not hold for a modal that is now a whole FORM --
+   AI Text Analysis came up as a white sheet on a dark dashboard, which
+   reads as a broken render rather than a theme. So the modal SURFACE now
+   follows the theme, and style.css's forced-light alert rule is inverted
+   to match, because light text on a dark tint is the only legible
+   pairing once the panel behind it is dark.
+
+   Scoped by modal ID deliberately. The light rules above are ID-scoped
+   too -- #scanScopeModal .form-label is specificity 1-2-0 -- so a bare
+   .modal-content selector would lose to them however late it appeared.
+   Same specificity, later in the document, wins. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-bs-theme="light"]) #textAnalysisModal .modal-content,
+  :root:not([data-bs-theme="light"]) #scanScopeModal .modal-content {
+    background-color: #1e1e1e;
+    color: #e5e7eb;
+    border-color: #333333;
+  }
+  :root:not([data-bs-theme="light"]) #textAnalysisModal .form-label,
+  :root:not([data-bs-theme="light"]) #scanScopeModal .form-label { color: #e5e7eb; }
+  :root:not([data-bs-theme="light"]) #scanScopeModal .form-label.text-active { color: #7dd3fc !important; }
+  /* .text-muted carries Bootstrap's !important, so this override has to as
+     well -- without it the muted text stayed #212529-on-75% and was invisible
+     against the dark panel. Measured, not assumed. */
+  :root:not([data-bs-theme="light"]) #scanScopeModal .form-text,
+  :root:not([data-bs-theme="light"]) #scanScopeModal #scanSummaryModal,
+  :root:not([data-bs-theme="light"]) #textAnalysisModal .text-muted,
+  :root:not([data-bs-theme="light"]) #textAnalysisModal .text-muted * { color: #9ca3af !important; }
+
+  /* Textarea: dark surface, light text, and a placeholder that is still
+     readable against it. Bootstrap's own placeholder is a mid grey that
+     vanishes on #161616. */
+  :root:not([data-bs-theme="light"]) #textAnalysisModal .form-control {
+    background-color: #161616;
+    border-color: #333333;
+    color: #e5e7eb;
+  }
+  :root:not([data-bs-theme="light"]) #textAnalysisModal .form-control:focus {
+    background-color: #161616;
+    border-color: var(--bs-primary, #0ea5e9);
+    color: #e5e7eb;
+    box-shadow: 0 0 0 .2rem rgba(14, 165, 233, .2);
+  }
+  :root:not([data-bs-theme="light"]) #textAnalysisModal .form-control::placeholder { color: #6b7280; }
+
+  /* The date inputs were pinned color-scheme:light above so the native
+     picker stayed legible on white. In dark they follow the panel. */
+  :root:not([data-bs-theme="light"]) #scanScopeModal input[type="date"],
+  :root:not([data-bs-theme="light"]) #scanScopeModal input[type="date"]:focus {
+    color-scheme: dark;
+    background-color: #161616;
+    border-color: #333333;
+    color: #e5e7eb;
+  }
+  :root:not([data-bs-theme="light"]) #scanScopeModal input[type="date"]::-webkit-datetime-edit { color: #e5e7eb; }
+  :root:not([data-bs-theme="light"]) #scanScopeModal input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(1); opacity: .75; }
+
+  /* Secondary buttons sit on the dark panel now, so white-on-blue hover
+     from the light block would be white-on-nothing. */
+  :root:not([data-bs-theme="light"]) #scanScopeModal .btn-outline-secondary:hover,
+  :root:not([data-bs-theme="light"]) #scanScopeModal .btn-outline-secondary:focus-visible,
+  :root:not([data-bs-theme="light"]) #textAnalysisModal .btn-outline-secondary:hover,
+  :root:not([data-bs-theme="light"]) #textAnalysisModal .btn-outline-secondary:focus-visible {
+    background-color: rgba(14, 165, 233, .16);
+    border-color: var(--bs-primary, #0ea5e9);
+    color: #bae6fd;
+  }
+  :root:not([data-bs-theme="light"]) #scanScopeModal .modal-footer .btn-outline-secondary,
+  :root:not([data-bs-theme="light"]) #textAnalysisModal .btn-outline-secondary { color: #e5e7eb; }
+
+  /* Invert style.css's "alerts inside a modal are always light" rule. */
+  :root:not([data-bs-theme="light"]) .modal-content .alert-info {
+    background-color: rgba(59, 130, 246, .22) !important;
+    color: #dbeafe !important;
+    border-left-color: #60a5fa !important;
+  }
+  :root:not([data-bs-theme="light"]) .modal-content .alert-danger {
+    background-color: rgba(220, 38, 38, .22) !important;
+    color: #fee2e2 !important;
+    border-left-color: #f87171 !important;
+  }
+}
+
+/* Same block for an explicit theme attribute, so a future toggle matches
+   the OS setting instead of fighting it. */
+[data-bs-theme="dark"] #textAnalysisModal .modal-content,
+[data-bs-theme="dark"] #scanScopeModal .modal-content {
+  background-color: #1e1e1e; color: #e5e7eb; border-color: #333333;
+}
+[data-bs-theme="dark"] #textAnalysisModal .form-label,
+[data-bs-theme="dark"] #scanScopeModal .form-label { color: #e5e7eb; }
+[data-bs-theme="dark"] #scanScopeModal .form-label.text-active { color: #7dd3fc !important; }
+[data-bs-theme="dark"] #scanScopeModal .form-text,
+[data-bs-theme="dark"] #scanScopeModal #scanSummaryModal,
+[data-bs-theme="dark"] #textAnalysisModal .text-muted,
+[data-bs-theme="dark"] #textAnalysisModal .text-muted * { color: #9ca3af !important; }
+[data-bs-theme="dark"] #textAnalysisModal .form-control,
+[data-bs-theme="dark"] #textAnalysisModal .form-control:focus {
+  background-color: #161616; border-color: #333333; color: #e5e7eb;
+}
+[data-bs-theme="dark"] #textAnalysisModal .form-control::placeholder { color: #6b7280; }
+[data-bs-theme="dark"] #scanScopeModal input[type="date"],
+[data-bs-theme="dark"] #scanScopeModal input[type="date"]:focus {
+  color-scheme: dark; background-color: #161616; border-color: #333333; color: #e5e7eb;
+}
+[data-bs-theme="dark"] #scanScopeModal input[type="date"]::-webkit-datetime-edit { color: #e5e7eb; }
+[data-bs-theme="dark"] #scanScopeModal input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(1); opacity: .75; }
+[data-bs-theme="dark"] #scanScopeModal .btn-outline-secondary:hover,
+[data-bs-theme="dark"] #scanScopeModal .btn-outline-secondary:focus-visible,
+[data-bs-theme="dark"] #textAnalysisModal .btn-outline-secondary:hover,
+[data-bs-theme="dark"] #textAnalysisModal .btn-outline-secondary:focus-visible {
+  background-color: rgba(14, 165, 233, .16);
+  border-color: var(--bs-primary, #0ea5e9);
+  color: #bae6fd;
+}
+[data-bs-theme="dark"] #scanScopeModal .modal-footer .btn-outline-secondary,
+[data-bs-theme="dark"] #textAnalysisModal .btn-outline-secondary { color: #e5e7eb; }
+[data-bs-theme="dark"] .modal-content .alert-info {
+  background-color: rgba(59, 130, 246, .22) !important;
+  color: #dbeafe !important;
+  border-left-color: #60a5fa !important;
+}
+[data-bs-theme="dark"] .modal-content .alert-danger {
+  background-color: rgba(220, 38, 38, .22) !important;
+  color: #fee2e2 !important;
+  border-left-color: #f87171 !important;
+}
 
 /* Floating modal for all devices */
 #textAnalysisModal .modal-dialog.modal-lg {
@@ -773,10 +906,7 @@ function handleTextAnalysis(e) {
     const controller = new AbortController();
     const fetchTimeout = setTimeout(() => controller.abort(), 25000); // 25 second timeout
     
-    // EXPERIMENT: this modal is Laya-only. It deliberately does NOT call
-    // /api/analyze_text, which still serves RoBERTa + ensemble for Start
-    // Analysis and any direct API use. Revert = change this URL back.
-    fetch('/api/laya_text', {
+    fetch('/api/analyze_text', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -1691,4 +1821,6 @@ function updateDashboardTime() {
     }
 }
 </script>
+
+{% include "_service_status.html" %}
 {% endblock %}
