@@ -22,6 +22,8 @@ from utils.gmail_client import GmailClient, prepare_for_model, GmailFetchError
 from utils.ai_explanation import generate_ai_explanation
 from utils.domain_intel import analyze_domain
 from utils.attachment_intel import analyze_attachments
+from utils.mail_actions import (GmailActionClient, request_consent,
+                                execute_action, undo_action, list_audit)
 from models.predictor import Predictor
 from models.email_model import (db, Email, SenderReputation, OAuthStore,
                                 ScanSession, DomainReputation, AttachmentScan)
@@ -3129,6 +3131,97 @@ def analysis_status(task_id):
         'status': task.get('status', 'Unknown'), 'complete': task.get('complete', False),
         'error': task.get('error'),
     })
+
+
+# ── Mail actions: review, consent, execute, undo, audit ────────────────────────
+
+_ACTION_CONSEQUENCES = {
+    'label': 'Adds a label to this message. Reversible.',
+    'quarantine': 'Moves this message to Spam and out of the inbox. Reversible.',
+    'block_sender': 'Creates a Gmail filter sending future mail from this sender to Spam. Reversible.',
+    'delete': 'Schedules deletion for 24 hours from now. Must be confirmed by typing DELETE.',
+}
+_VALID_ACTIONS = frozenset(_ACTION_CONSEQUENCES)
+
+
+def _action_client(user_email):
+    """Gmail write adapter, or None when the token lacks write scope."""
+    token = _ensure_refresh_token(session.get('oauth_token') or {}, user_email)
+    scopes = set(str(token.get('scope', '')).split())
+    if 'https://www.googleapis.com/auth/gmail.modify' not in scopes:
+        return None
+    return GmailActionClient(GmailClient(token))
+
+
+def _action_payload(data):
+    action = str(data.get('action') or '')
+    email_id = str(data.get('email_id') or '')
+    target = str(data.get('target') or '')
+    if action not in _VALID_ACTIONS or not email_id or not target:
+        return None
+    return action, email_id, target
+
+
+@app.route('/actions/review', methods=['POST'])
+@login_required
+def action_review():
+    data = request.get_json(silent=True) or {}
+    parsed = _action_payload(data)
+    if parsed is None:
+        return jsonify({'ok': False, 'reason': 'invalid_action'}), 400
+    action, email_id, target = parsed
+    user_email = get_user_email()
+    row = Email.query.filter_by(id=email_id, user_email=user_email).first()
+    return jsonify({'ok': True, 'review': {
+        'user_email': user_email, 'email_id': email_id,
+        'subject': row.subject if row else '', 'action': action,
+        'target': target, 'reason': str(data.get('reason') or ''),
+        'consequences': _ACTION_CONSEQUENCES[action],
+        'requires_confirmation': action == 'delete',
+        'undo_available': True,
+    }})
+
+
+@app.route('/actions/consent', methods=['POST'])
+@login_required
+def action_consent():
+    data = request.get_json(silent=True) or {}
+    parsed = _action_payload(data)
+    if parsed is None:
+        return jsonify({'ok': False, 'reason': 'invalid_action'}), 400
+    action, email_id, target = parsed
+    token = request_consent(get_user_email(), email_id, action, target,
+                            str(data.get('reason') or ''))
+    return jsonify({'ok': True, 'token': token})
+
+
+@app.route('/actions/execute', methods=['POST'])
+@login_required
+def action_execute():
+    data = request.get_json(silent=True) or {}
+    client = _action_client(get_user_email())
+    if client is None:
+        return jsonify({'ok': False, 'reason': 'write_access_required'}), 403
+    result = execute_action(str(data.get('token') or ''), client,
+                            confirm_text=str(data.get('confirm_text') or ''))
+    return jsonify(result), (200 if result['ok'] else 400)
+
+
+@app.route('/actions/undo', methods=['POST'])
+@login_required
+def action_undo():
+    data = request.get_json(silent=True) or {}
+    client = _action_client(get_user_email())
+    if client is None:
+        return jsonify({'ok': False, 'reason': 'write_access_required'}), 403
+    result = undo_action(str(data.get('token') or ''), client)
+    return jsonify(result), (200 if result['ok'] else 400)
+
+
+@app.route('/actions/audit', methods=['GET'])
+@login_required
+def action_audit():
+    return jsonify({'ok': True, 'rows': list_audit(get_user_email())})
 
 
 # ── Error Handlers ─────────────────────────────────────────────────────────────
