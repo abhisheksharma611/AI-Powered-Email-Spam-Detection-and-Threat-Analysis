@@ -68,7 +68,15 @@ def main():
             print(f"  ERROR: manifest has {len(man)} rows but dataset has {len(df)}.")
             print(f"  Regenerate the manifest before training.")
             return
-        df = df.merge(man[['text', 'split']], on='text', how='left', validate='one_to_one')
+        if 'sender_email' not in df.columns or 'sender_email' not in man.columns:
+            print("  ERROR: dataset and manifest must both carry sender_email.")
+            print("  Text alone is not a unique key -- regenerate the manifest.")
+            return
+        # Composite key for the same reason as roberta_train.py: the spoof rows
+        # reuse an existing body under a different sender, so text alone cannot
+        # be a one-to-one join key.
+        df = df.merge(man[['text', 'sender_email', 'split']],
+                      on=['text', 'sender_email'], how='left', validate='one_to_one')
         if df['split'].isna().any():
             print("  ERROR: some dataset rows are missing from the manifest.")
             return
@@ -124,8 +132,10 @@ def main():
     # and that symmetry is what the earlier bug fix established. Do not cap them
     # here -- that would break it in the opposite direction.
     print("\n[2/8] Preprocessing text...")
-    train_df['text_for_tfidf'] = train_df['text'].apply(prepare_for_model)
-    test_df['text_for_tfidf'] = test_df['text'].apply(prepare_for_model)
+    train_df['text_for_tfidf'] = train_df.apply(
+        lambda r: prepare_for_model(r['text'], sender=r.get('sender_email')), axis=1)
+    test_df['text_for_tfidf'] = test_df.apply(
+        lambda r: prepare_for_model(r['text'], sender=r.get('sender_email')), axis=1)
     train_df['text_processed'] = train_df['text_for_tfidf'].apply(preprocess_text)
     test_df['text_processed'] = test_df['text_for_tfidf'].apply(preprocess_text)
     train_df = train_df[train_df['text_processed'].str.len() > 0]

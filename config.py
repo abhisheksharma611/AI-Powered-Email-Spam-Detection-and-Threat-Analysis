@@ -57,7 +57,7 @@ class Config:
     OLLAMA_MODEL = os.environ.get('OLLAMA_MODEL', 'gemma2:2b')
     OLLAMA_TIMEOUT = int(os.environ.get('OLLAMA_TIMEOUT', '90'))
     OLLAMA_NUM_CTX = int(os.environ.get('OLLAMA_NUM_CTX', '4096'))
-    OLLAMA_NUM_PREDICT = int(os.environ.get('OLLAMA_NUM_PREDICT', '100'))
+    OLLAMA_NUM_PREDICT = int(os.environ.get('OLLAMA_NUM_PREDICT', '190'))
     OLLAMA_KEEP_ALIVE = os.environ.get('OLLAMA_KEEP_ALIVE', '5m')
 
     # NVIDIA NIM (commented out for now — uncomment .env lines to re-enable)

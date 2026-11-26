@@ -1,1490 +1,935 @@
 {% extends "base.html" %}
-
 {% block title %}Threat Console - SpamProtection{% endblock %}
 
 {% block extra_head %}
 <style>
-/* ========================================
-   THREAT CONSOLE - MATCHES DASHBOARD/ANALYTICS
-   ======================================== */
-
-/* Subtitle styling - matches analytics */
-.threat-subtitle {
-    color: #495057;
-    font-size: 1rem;
-    font-weight: 400;
-    margin-top: 0.5rem;
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-}
-
-.threat-subtitle i {
-    color: #0ea5e9;
-    font-size: 1.1rem;
-}
-
-/* Stat cards - matches analytics stat-card */
-.stat-card {
-    border-radius: 10px;
-    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-    transition: transform 0.2s ease;
-    height: 100%;
-}
-
-.stat-card:hover {
-    transform: translateY(-5px);
-}
-
-.stat-icon {
-    font-size: 2rem;
-    opacity: 0.9;
-}
-
-.stat-card .card-body {
-    padding: 1.25rem;
-}
-
-.stat-card h6 {
-    font-size: 0.8rem;
-    opacity: 0.9;
-}
-
-.stat-card h2 {
-    font-size: 1.75rem;
-    font-weight: 700;
-}
-
-/* Chart container - matches analytics */
-.chart-container {
-    position: relative;
-    height: 300px;
-}
-
-/* Tables - matches analytics */
-.table th {
-    font-size: 0.8rem;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-}
-
-.table td {
-    vertical-align: middle;
-}
-
-/* Risk badge - simplified */
-.risk-badge {
-    padding: 4px 10px;
-    border-radius: 15px;
-    font-weight: 700;
-    font-size: 0.75rem;
-}
-
-.risk-badge.high {
-    background-color: #ef4444;
-    color: white;
-}
-
-.risk-badge.medium {
-    background-color: #f97316;
-    color: white;
-}
-
-.risk-badge.low {
-    background-color: #22c55e;
-    color: white;
-}
-
-/* Category badges - MATCHES RESULTS PAGE EXACTLY */
-.category-badge {
-    min-width: 85px;
-    padding: 0.5rem 0.75rem;
-    font-size: 0.85rem;
-    line-height: 1.2;
-    border-radius: 6px;
-    font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-}
-
-.category-badge.legitimate {
-    background-color: var(--color-legitimate);
-    color: white;
-}
-
-.category-badge.promotion {
-    background-color: var(--color-promotion);
-    color: white;
-}
-
-.category-badge.phishing {
-    background-color: var(--color-phishing);
-    color: #ffffff;
-    border: 2px solid var(--color-phishing);
-}
-
-.category-badge.malware {
-    background-color: var(--color-malware);
-    color: white;
-}
-
-.category-badge.newsletter {
-    background-color: var(--color-newsletter);
-    color: white;
-}
-
-.category-badge.spam {
-    background-color: var(--color-spam);
-    color: white;
-}
-
-/* Risk badges - MATCHES RESULTS PAGE EXACTLY */
-.risk-badge {
-    min-width: 85px;
-    padding: 0.5rem 0.75rem;
-    font-size: 0.85rem;
-    line-height: 1.2;
-    border-radius: 6px;
-    font-weight: 700;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-}
-
-.risk-badge.high {
-    background-color: #ef4444;
-    color: white;
-}
-
-.risk-badge.medium {
-    background-color: #f97316;
-    color: #212529;
-}
-
-.risk-badge.low {
-    background-color: #22c55e;
-    color: white;
-}
-
-/* Risk level - simplified */
-.risk-level {
-    padding: 4px 10px;
-    border-radius: 15px;
-    font-weight: 600;
-    font-size: 0.75rem;
-}
-
-.risk-level.high {
-    background-color: #ef4444;
-    color: white;
-}
-
-.risk-level.medium {
-    background-color: #f97316;
-    color: white;
-}
-
-.risk-level.low {
-    background-color: #22c55e;
-    color: white;
-}
-
-/* Live indicator - simplified */
-.live-indicator {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    background: rgba(40, 167, 69, 0.15);
-    border: 1px solid rgba(40, 167, 69, 0.3);
-    border-radius: 20px;
-    padding: 5px 12px;
-    font-size: 0.8rem;
-    font-weight: 600;
-    color: #28a745;
-}
-
-.live-dot {
-    width: 8px;
-    height: 8px;
-    background: #28a745;
-    border-radius: 50%;
-    animation: pulse-live 2s ease-in-out infinite;
-}
-
-@keyframes pulse-live {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.5; transform: scale(1.2); }
-}
-
-/* Last updated - simplified */
-.last-updated {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    background: #f8f9fa;
-    border: 1px solid #dee2e6;
-    border-radius: 20px;
-    padding: 5px 12px;
-    font-size: 0.8rem;
-    color: #6c757d;
-}
-
-.last-updated i {
-    color: #0ea5e9;
-}
-
-/* Refresh button - matches dashboard */
-.refresh-btn {
-    background: linear-gradient(135deg, #0ea5e9 0%, #0284c7 100%);
-    border: none;
-    border-radius: 8px;
-    padding: 8px 16px;
-    color: white;
-    font-weight: 600;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    transition: all 0.2s ease;
-    cursor: pointer;
-}
-
-.refresh-btn:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 4px 12px rgba(14, 165, 233, 0.3);
-}
-
-.refresh-btn:active {
-    transform: translateY(0);
-}
-
-.refresh-btn.spinning i {
-    animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
-}
-
-/* Empty state - simplified */
-.empty-state {
-    text-align: center;
-    padding: 2rem 1rem;
-    color: #6c757d;
-}
-
-.empty-state i {
-    font-size: 2.5rem;
-    margin-bottom: 0.75rem;
-    opacity: 0.5;
-}
-
-.empty-state p {
-    font-size: 0.95rem;
-    margin: 0;
-}
-
-/* Card styling - matches dashboard/analytics */
-.card {
-    border-radius: 10px;
-    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-    border: none;
-}
-
-.card-header {
-    border-radius: 10px 10px 0 0;
-    font-weight: 600;
-}
-
-/* Fade in animation - simplified */
-.fade-in-up {
-    animation: fadeInUp 0.4s ease-out forwards;
-    opacity: 0;
-}
-
-@keyframes fadeInUp {
-    from {
-        opacity: 0;
-        transform: translateY(15px);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
-}
-
-.fade-in-up:nth-child(1) { animation-delay: 0.05s; }
-.fade-in-up:nth-child(2) { animation-delay: 0.1s; }
-.fade-in-up:nth-child(3) { animation-delay: 0.15s; }
-.fade-in-up:nth-child(4) { animation-delay: 0.2s; }
-
-/* Timeline styling - light/dark mode compatible */
-.timeline-container {
-    max-height: 400px;
-    overflow-y: auto;
-}
-
-.timeline-item {
-    display: flex;
-    align-items: flex-start;
-    padding: 14px 12px;
-    border-bottom: 1px solid #e9ecef;
-    transition: background-color 0.2s ease;
-    background-color: transparent;
-}
-
-.timeline-item:hover {
-    background-color: rgba(0, 0, 0, 0.03);
-}
-
-.timeline-item:last-child {
-    border-bottom: none;
-}
-
-.timeline-icon {
-    width: 36px;
-    height: 36px;
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    margin-right: 12px;
-    flex-shrink: 0;
-}
-
-/* Timeline icons - MATCHES RESULTS PAGE EXACT CATEGORY ICONS WITH FULL OPACITY */
-.timeline-icon.spam {
-    background-color: var(--color-spam);
-    color: #ffffff;
-}
-
-.timeline-icon.phishing {
-    background-color: var(--color-phishing);
-    color: #ffffff;
-}
-
-.timeline-icon.malware {
-    background-color: var(--color-malware);
-    color: #ffffff;
-}
-
-.timeline-icon.newsletter {
-    background-color: var(--color-newsletter);
-    color: #ffffff;
-}
-
-.timeline-icon.promotion {
-    background-color: var(--color-promotion);
-    color: #ffffff;
+/* ══════════════════════════════════════════════════════════════════════════
+THREAT CONSOLE — colour tokens.
+
+Same values as Inbox Analytics, and all lifted from the app's own stylesheet
+so this page matches the rest of the product rather than inventing a palette:
+    light  body #e9ecef, card #fff,  text #1e293b   (style.css:74,449,9)
+    dark   body #121212, card #1e1e1e, text #ffffff (style.css:2316,2321,2311)
+The earlier navy #0f172a read as a purple cast against Bootstrap's true
+near-black; that is what was reported and is why these are pinned to the app.
+   ══════════════════════════════════════════════════════════════════════════ */
+:root {
+    --tc-bg:#e9ecef; --tc-surface:#ffffff; --tc-border:#dee2e6;
+    --tc-text:#1e293b; --tc-muted:#64748b;
+    --tc-grid:rgba(100,116,139,.22); --tc-shadow:var(--shadow-sm,0 2px 4px rgba(0,0,0,.1));
+    --tc-pill-bg:#fff; --tc-pill-br:#ced4da; --tc-pill-fg:#334155;
+    --tc-pill-on-bg:#e2e8f0; --tc-pill-on-br:#94a3b8; --tc-pill-on-fg:#0f172a;
+    --tc-scope-bg:#f1f3f5; --tc-scope-br:#ced4da; --tc-head:#f8f9fa;
 }
-
-.timeline-icon.legitimate {
-    background-color: var(--color-legitimate);
-    color: #ffffff;
-}
-
-.timeline-content {
-    flex: 1;
-    min-width: 0;
-}
-
-.timeline-subject {
-    font-weight: 700;
-    font-size: 0.95rem;
-    color: #1e293b;
-    margin-bottom: 6px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.timeline-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    font-size: 0.78rem;
-    color: #64748b;
-    line-height: 1.4;
-}
-
-.timeline-time {
-    font-size: 0.72rem;
-    color: #94a3b8;
-    white-space: nowrap;
-    font-weight: 400;
-}
-
-/* Chart cards - DARK BACKGROUND for visibility (deprecated, kept for reference) */
-
-/* Mobile Responsive - matches analytics */
-@media (max-width: 767px) {
-    .threat-console-page {
-        padding: 0.75rem !important;
-    }
-    
-    .threat-console-page h2 {
-        font-size: 1.5rem;
-    }
-    
-    .threat-subtitle {
-        font-size: 0.9rem;
-    }
-    
-    /* Stack stat cards */
-    .stat-card {
-        margin-bottom: 0.75rem;
-    }
-    
-    .stat-card .card-body {
-        padding: 1rem;
-    }
-    
-    .stat-card h6 {
-        font-size: 0.7rem;
-    }
-    
-    .stat-card h2 {
-        font-size: 1.5rem;
-    }
-    
-    .stat-icon {
-        font-size: 1.5rem;
-    }
-    
-    /* Chart container for mobile */
-    .chart-container {
-        height: 250px;
-    }
-    
-    /* Mobile table styles */
-    .table {
-        font-size: 0.85rem;
-    }
-    
-    .table th, .table td {
-        padding: 0.5rem 0.25rem;
-        vertical-align: middle;
-    }
-    
-    /* Mobile card styles */
-    .card {
-        margin-bottom: 1rem;
-    }
-    
-    .card-header {
-        padding: 0.75rem 1rem;
-    }
-    
-    .card-header h5 {
-        font-size: 1rem;
-    }
-    
-    .card-body {
-        padding: 0.75rem;
-    }
-    
-    /* Header controls stack */
-    .threat-header-controls {
-        flex-direction: column;
-        gap: 0.75rem;
-    }
-    
-    .threat-header-controls > * {
-        width: 100%;
-    }
-    
-    .refresh-btn {
-        width: 100%;
-        justify-content: center;
-    }
-    
-    /* Timeline mobile */
-    .timeline-container {
-        max-height: 300px;
-    }
-    
-    .timeline-item {
-        padding: 10px;
-    }
-}
-
-/* Extra small mobile */
-@media (max-width: 480px) {
-    .stat-card h2 {
-        font-size: 1.25rem;
-    }
-    
-    .chart-container {
-        height: 200px;
-    }
-    
-    .risk-badge,
-    .category-badge,
-    .risk-level {
-        padding: 3px 8px;
-        font-size: 0.65rem;
-    }
-    
-    .timeline-meta {
-        flex-direction: column;
-        gap: 4px;
-    }
-}
-
-/* Smooth scrolling for mobile */
-@media (max-width: 767px) {
-    html {
-        scroll-behavior: smooth;
-        -webkit-overflow-scrolling: touch;
-    }
-    
-    /* Reduce animation complexity on mobile */
-    .stat-card:hover {
-        transform: translateY(-2px);
-    }
-    
-    /* Faster animations on mobile */
-    .fade-in-up {
-        animation-duration: 0.3s;
-    }
-    
-    .stat-card {
-        transition: transform 0.15s ease;
-    }
-}
-
-/* Reduced motion support */
-@media (prefers-reduced-motion: reduce) {
-    .fade-in-up {
-        animation: none;
-        opacity: 1;
-    }
-    
-    .live-dot {
-        animation: none;
-    }
-    
-    .refresh-btn.spinning i {
-        animation: none;
-    }
-    
-    .stat-card:hover {
-        transform: none;
-    }
-}
-
-/* Table scroll wrapper */
-.table-scroll {
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-}
-
-.table-scroll::-webkit-scrollbar {
-    height: 6px;
-}
-
-.table-scroll::-webkit-scrollbar-track {
-    background: #f1f1f1;
-    border-radius: 3px;
-}
-
-.table-scroll::-webkit-scrollbar-thumb {
-    background: #c1c1c1;
-    border-radius: 3px;
-}
-
-.table-scroll::-webkit-scrollbar-thumb:hover {
-    background: #a1a1a1;
-}
-
-/* Timeline scrollbar */
-.timeline-container::-webkit-scrollbar {
-    width: 6px;
-}
-
-.timeline-container::-webkit-scrollbar-track {
-    background: #f1f1f1;
-    border-radius: 3px;
-}
-
-.timeline-container::-webkit-scrollbar-thumb {
-    background: #c1c1c1;
-    border-radius: 3px;
-}
-
-.timeline-container::-webkit-scrollbar-thumb:hover {
-    background: #a1a1a1;
-}
-
-/* Dark mode overrides for timeline */
 @media (prefers-color-scheme: dark) {
-    .timeline-item {
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    }
-    .timeline-item:hover {
-        background-color: rgba(255, 255, 255, 0.05);
-    }
-    .timeline-subject {
-        color: #ffffff;
-    }
-    .timeline-meta {
-        color: #e2e8f0;
-    }
-    .timeline-time {
-        color: #cbd5e1;
+    :root:not([data-bs-theme="light"]) {
+        --tc-bg:#121212; --tc-surface:#1e1e1e; --tc-border:#333333;
+        --tc-text:#ffffff; --tc-muted:#adb5bd;
+        --tc-grid:rgba(173,181,189,.18); --tc-shadow:0 2px 4px rgba(0,0,0,.6);
+        --tc-pill-bg:#1e1e1e; --tc-pill-br:#3a3a3a; --tc-pill-fg:#ced4da;
+        --tc-pill-on-bg:#343a40; --tc-pill-on-br:#495057; --tc-pill-on-fg:#f8f9fa;
+        --tc-scope-bg:#262626; --tc-scope-br:#3a3a3a; --tc-head:#262626;
     }
 }
+[data-bs-theme="dark"] {
+    --tc-bg:#121212; --tc-surface:#1e1e1e; --tc-border:#333333;
+    --tc-text:#ffffff; --tc-muted:#adb5bd; --tc-grid:rgba(173,181,189,.18);
+    --tc-shadow:0 2px 4px rgba(0,0,0,.6); --tc-pill-bg:#1e1e1e;
+    --tc-pill-br:#3a3a3a; --tc-pill-fg:#ced4da; --tc-pill-on-bg:#343a40;
+    --tc-pill-on-br:#495057; --tc-pill-on-fg:#f8f9fa; --tc-scope-bg:#262626;
+    --tc-scope-br:#3a3a3a; --tc-head:#262626;
+}
+/* style.css:74 sets `body { background-color: #e9ecef }` in a plain element
+ * selector, which can win the cascade over a page-level `body {}` and leave the
+ * light grey showing in dark mode. Scoping to the page container avoids it. */
+body:has(.threat-page),
+.threat-page {
+    background: var(--tc-bg);
+    color: var(--tc-text);
+}
+.threat-page .tc-muted { color: var(--tc-muted); }
+
+/* ── Page title block ────────────────────────────────────────────────────
+   Same fix as Inbox Analytics, same two measured causes: Bootstrap's
+   `.row > *` margin-top: var(--bs-gutter-y) (16px, raised at style.css:249)
+   and `.py-4`'s !important, which beats any plain padding-top rule. */
+.threat-page {
+    /* 1.5rem, matching Inbox Analytics -- see the note there. The .5rem
+     * version left only 4px under the navbar, which read as cramped. */
+    padding-top: 1.5rem !important;
+    padding-bottom: 1.5rem !important;
+}
+.threat-page > .row:first-child > * { margin-top: 0 !important; }
+.page-title {
+    margin-bottom: .15rem;
+    line-height: 1.25;
+    font-size: 1.35rem;
+}
+.page-sub {
+    margin-bottom: 0;
+    line-height: 1.4;
+    font-size: .88rem;
+}
+
+/* Padding raised from 4px to 11px top/bottom on 2026-10-11, matching Inbox
+ * Analytics -- the pills were butted against the bar's edges. */
+.tc-window-sticky {
+    position: sticky; top: 64px; z-index: 1020;
+    background: var(--tc-surface); border-radius: .5rem;
+    padding: 11px 10px; margin: -10px 0 14px; box-shadow: var(--tc-shadow);
+    display: flex; align-items: center; justify-content: flex-start; gap: .6rem;
+}
+body:has(.threat-page), main { overflow-x: clip; }
+.threat-page { overflow-x: clip; }
+.tc-window-sticky .btn {
+    font-size: .875rem; font-weight: 600; color: var(--tc-pill-fg);
+    min-height: 36px; padding: .35rem 1.1rem;
+    border-radius: 999px; border: 1px solid var(--tc-pill-br);
+    background: var(--tc-pill-bg); line-height: 1.4;
+    box-shadow: 0 1px 3px rgba(15,23,42,.08); transition: background .15s, color .15s;
+}
+.tc-window-sticky .btn-group > .btn { border-radius: 999px !important; }
+.tc-window-sticky .btn + .btn { margin-left: .3rem; }
+.tc-window-sticky .btn:hover {
+    background: var(--tc-head); color: #0ea5e9; border-color: var(--tc-pill-on-br);
+}
+.tc-window-sticky .btn-primary,
+.tc-window-sticky .btn-primary:hover {
+    background: var(--tc-pill-on-bg); border-color: var(--tc-pill-on-br);
+    color: var(--tc-pill-on-fg); font-weight: 700;
+}
+.tc-scope {
+    font-size: .8rem; font-weight: 600; color: var(--tc-pill-fg);
+    background: var(--tc-scope-bg); border: 1px solid var(--tc-scope-br);
+    border-radius: .375rem; padding: .2rem .6rem; white-space: nowrap;
+}
+@media (max-width: 767.98px) {
+    .tc-window-sticky { top: 56px; }
+    .tc-window-sticky .d-flex { flex-wrap: wrap; }
+}
+
+/* KPI — counts, not a percentage. "Risk 0%" is identical whether the user
+ * received 94 emails or 3 when none were threats, so the rate said nothing.
+ *
+ * FLAT colours only, as requested 2026-10-11. These were linear-gradients
+ * before; a flat fill reads cleaner in a KPI row where four tiles sit side by
+ * side, and it removes the awkward in-between tone in the middle of each band.
+ *
+ * Values are taken from elsewhere in the app on 2026-10-11, so this page cannot
+ * disagree with the rest of the product about what a category looks like:
+ *   .k-total   #0d6efd  the navbar's own bg-primary (measured, not guessed)
+ *   .k-phish   #ff0800  --color-phishing, the fill results.html:459 paints
+ *   .k-malware #7c3aed  --color-malware, unchanged
+ *   .k-spam    #ef4444  --color-spam, style.css:15
+ *
+ * Measured contrast against the white label text:
+ *   #0d6efd 4.50:1   #ff0800 3.97:1   #ef4444 3.76:1   #7c3aed 5.70:1
+ * The two reds sit below the 4.5:1 AA line for the small .l label; the user
+ * confirmed they should match the results page exactly rather than be darkened.
+ * The 2rem value clears AA-large (3.0:1) on all four.
+ *
+ * Class names describe the CATEGORY, not the colour. They were k-red / k-black
+ * / k-blue until this change, which made the stylesheet lie about its own
+ * contents the first time a colour moved. */
+.tc-kpi {
+    border-radius: 10px; padding: 1rem 1.15rem; color: #fff; height: 100%;
+    box-shadow: 0 2px 8px rgba(15,23,42,.18);
+    display: flex; flex-direction: column; justify-content: center;
+}
+.tc-kpi .l { font-size: .8rem; font-weight: 700; opacity: .95; margin-bottom: .3rem; }
+.tc-kpi .v { font-size: 2rem; font-weight: 700; line-height: 1.05; }
+.tc-kpi .s { font-size: .74rem; opacity: .92; margin-top: .25rem; }
+.tc-kpi.k-total   { background: #0d6efd; }
+.tc-kpi.k-phish   { background: #ff0800; }
+.tc-kpi.k-malware { background: #7c3aed; }
+.tc-kpi.k-spam    { background: #ef4444; }
+
+.tc-card {
+    background: var(--tc-surface); border: 1px solid var(--tc-border);
+    border-radius: 10px; box-shadow: var(--tc-shadow); overflow: hidden;
+    height: 100%; display: flex; flex-direction: column;
+}
+.tc-card > .tc-head { color: #fff; padding: .7rem 1rem; }
+.tc-card > .tc-head h5 { margin: 0; font-size: .95rem; font-weight: 700; }
+.tc-card > .tc-head small { opacity: .92; font-size: .77rem; }
+/* Flat solid fills only (2026-10-11) -- no gradients anywhere.
+ *   h-violet #7c3aed + white = 5.70:1
+ *   h-red    #dc2626 + white = 4.83:1
+ *   h-attn   flat #8958f7 + white = 4.37:1  (borderline AA; dark ink would be 2.9:1) */
+.tc-head.h-violet { background: #7c3aed; }
+.tc-head.h-red    { background: #dc2626; }
+/* "Threats needing attention" -- flat #8958f7 (2026-10-12, user-specified hex).
+ *
+ * Third colour this header has worn: a blue gradient read as a duplicate of the
+ * navbar (#0d6efd), crimson competed with the flat red "Threat severity" header
+ * directly above it, and #4ba7e3 was swapped out for this violet. It is now a
+ * lighter sibling of the #7c3aed used on "Threats per day" -- related, but a
+ * visibly different band.
+ *
+ * WHITE text. Measured 4.37:1, just under the 4.5:1 AA target and stated rather
+ * than silently darkened, same call as the #5878c6 Top 5 header. Dark ink on
+ * this violet would be far worse (~2.9:1), so white is the readable choice.
+ * The subtitle drops its .92 opacity: translucent white over a mid band blends
+ * toward it and loses contrast, so the solid colour is what actually reads.
+ *
+ * No dark-mode override: the band is a fixed colour in both themes, so one rule
+ * covers both and cannot drift. */
+.tc-head.h-attn   { background: #8958f7; color: #fff; }
+.tc-head.h-attn h5   { color: #fff; }
+.tc-head.h-attn small { color: #fff; opacity: 1; }
+.tc-body { padding: .85rem 1rem 1rem; flex: 1; }
+.tc-chart { height: 240px; position: relative; }   /* anchors .chart-tip */
+
+/* ── Chart tooltips (custom DOM, see makeChartTip) ─────────────────────── */
+.chart-tip {
+    position: absolute; pointer-events: none; z-index: 20;
+    background: rgba(15, 23, 42, .96);
+    border: 1px solid rgba(148, 163, 184, .35);
+    border-radius: 8px; padding: .45rem .6rem;
+    font-size: .76rem; line-height: 1.45; color: #f8fafc;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+    transition: opacity .12s ease;
+    max-width: 240px;
+}
+.chart-tip .t { font-weight: 700; margin-bottom: .15rem; }
+.chart-tip .r { display: flex; align-items: center; gap: .4rem; }
+.chart-tip .r .ic { font-size: .72rem; }
+.chart-tip .r .l { color: #cbd5e1; }
+.chart-tip .r .v { margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+.tc-legend {
+    display: flex; flex-wrap: wrap; gap: .55rem .9rem; justify-content: center;
+    margin-top: .7rem; font-size: .78rem; color: var(--tc-muted);
+}
+/* Mirrors .an-legend on Inbox Analytics: icon + name + count, with a hover AND
+ * keyboard-focus tooltip explaining what the series means. */
+.tc-legend .lg {
+    position: relative; display: inline-flex; align-items: center; gap: .35rem;
+    padding: .1rem .15rem; border-radius: 5px; cursor: help;
+}
+.tc-legend .lg:hover, .tc-legend .lg:focus-visible {
+    background: var(--tc-head); outline: none;
+}
+.tc-legend .lg i.ic {
+    font-size: .82rem; line-height: 1; color: var(--lc, currentColor);
+}
+.tc-legend .lg .n { color: var(--tc-text); }
+/* Same rule as Inbox Analytics: dim the CHILDREN, not .lg. Opacity on .lg also
+ * faded the ::after tooltip, so a dimmed entry had an unreadable hover bubble. */
+.tc-legend .lg.zero > i.ic,
+.tc-legend .lg.zero > .n { opacity: .38; }
+.tc-legend .lg::after {
+    content: attr(data-tip);
+    position: absolute; bottom: calc(100% + 8px); left: 50%;
+    transform: translateX(-50%) translateY(3px);
+    width: max-content; max-width: 230px;
+    background: #0f172a; color: #f8fafc;
+    font-size: .72rem; font-weight: 500; line-height: 1.4;
+    padding: .4rem .55rem; border-radius: 6px;
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity .14s ease, transform .14s ease;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+    z-index: 30;
+}
+.tc-legend .lg:hover::after, .tc-legend .lg:focus-visible::after {
+    opacity: 1; visibility: visible; transform: translateX(-50%) translateY(0);
+}
+
+.tc-zero {
+    display: flex; align-items: center; gap: .85rem;
+    background: #f0fdf4; border: 1px solid #86efac; border-radius: 10px;
+    padding: .9rem 1.15rem; color: #166534; font-size: .9rem;
+}
+.tc-zero i { font-size: 1.4rem; color: #16a34a; }
+.tc-zero strong { display: block; color: #14532d; }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-bs-theme="light"]) .tc-zero {
+        background: #052e16; border-color: #166534; color: #bbf7d0;
+    }
+    :root:not([data-bs-theme="light"]) .tc-zero strong { color: #dcfce7; }
+}
+[data-bs-theme="dark"] .tc-zero {
+    background: #052e16; border-color: #166534; color: #bbf7d0;
+}
+[data-bs-theme="dark"] .tc-zero strong { color: #dcfce7; }
+
+.tc-cov {
+    background: #fef3c7; border: 1px solid #fcd34d; color: #92400e;
+    border-radius: 8px; padding: .55rem .9rem; font-size: .82rem; margin-bottom: 12px;
+}
+@media (prefers-color-scheme: dark) {
+    :root:not([data-bs-theme="light"]) .tc-cov {
+        background: #422006; border-color: #a16207; color: #fde68a;
+    }
+}
+[data-bs-theme="dark"] .tc-cov { background:#422006; border-color:#a16207; color:#fde68a; }
+
+.tc-table { width: 100%; font-size: .83rem; border-collapse: collapse; }
+.tc-table th {
+    background: var(--tc-head); color: var(--tc-muted); padding: .5rem .6rem;
+    text-align: left; font-size: .72rem; font-weight: 700;
+    text-transform: uppercase; letter-spacing: .03em;
+    border-bottom: 1px solid var(--tc-border);
+}
+.tc-table td {
+    padding: .5rem .6rem; border-bottom: 1px solid var(--tc-border);
+    color: var(--tc-text); vertical-align: middle;
+}
+.tc-table tbody tr:last-child td { border-bottom: none; }
+.tc-badge { display: inline-flex; align-items: center; gap: .3rem; font-size: .78rem; font-weight: 700; white-space: nowrap; }
+.tc-badge.b-phishing { color: #ff0800; }
+.tc-badge.b-malware  { color: #6f42c1; }
+.tc-badge.b-spam     { color: #ef4444; }
+.tc-risk {
+    display: inline-block; min-width: 42px; text-align: center;
+    padding: .15rem .5rem; border-radius: 999px;
+    font-size: .78rem; font-weight: 700; color: #fff;
+}
+.tc-risk.r-low { background: #16a34a; }
+.tc-risk.r-medium { background: #d97706; }
+.tc-risk.r-high, .tc-risk.r-critical { background: #dc2626; }
+/* ── Empty states ─────────────────────────────────────────────────────────
+   Same rule as Inbox Analytics: a blank canvas is ambiguous -- it reads as
+   "still loading". Each chart and the table get an explicit icon + sentence
+   state so an empty period never looks like a broken page. */
+.tc-empty {
+    display: flex; flex-direction: column; align-items: center;
+    justify-content: center; text-align: center; gap: .3rem;
+    padding: 1.5rem .8rem; color: var(--tc-muted);
+}
+/* .tc-empty sets display:flex, which outranks the UA [hidden] rule. */
+.tc-empty[hidden] { display: none; }
+.tc-empty > i { font-size: 1.75rem; color: var(--tc-border); margin-bottom: .1rem; }
+.tc-empty .t { font-weight: 700; color: var(--tc-text); font-size: .92rem; }
+.tc-empty .s { font-size: .8rem; max-width: 34ch; }
 </style>
 {% endblock %}
 
 {% block content %}
-<div class="container-fluid py-4 threat-console-page">
-    <!-- Header Section -->
-    <div class="row mb-4">
+<div class="container-fluid py-4 threat-page">
+
+    <div class="row mb-3">
         <div class="col-12">
-            <div class="d-flex justify-content-between align-items-center flex-wrap gap-3">
+            <h4 class="page-title"><i class="fas fa-shield-virus"></i> Threat Console</h4>
+            <p class="tc-muted page-sub">
+                What tried to get in &mdash; phishing, malware and spam only.
+            </p>
+        </div>
+    </div>
+
+    <div class="tc-window-sticky">
+        <div class="d-flex align-items-center gap-3 flex-wrap">
+            <div class="btn-group btn-group-sm" role="group"
+                 aria-label="Threat period" id="tcWindowGroup">
+                {% for key, win in threat_windows.items() %}
+                <a href="{{ url_for('threat_console', w=key) }}"
+                   data-tc-window="{{ key }}"
+                   class="btn {{ 'btn-primary' if key == threat_data.window else 'btn-outline-primary' }}">
+                    {{ win.label }}
+                </a>
+                {% endfor %}
+            </div>
+            <span class="tc-scope" id="tcScopeLabel">
+                {% if threat_data.window == 'scan' and threat_data.scope_label %}
+                for {{ threat_data.scope_label }}
+                {% else %}
+                for {{ threat_data.window_label }} Emails
+                {% endif %}
+            </span>
+        </div>
+    </div>
+
+    <div class="tc-cov" id="tcCoverage"
+         {% if not threat_data.coverage_notice %}style="display:none"{% endif %}>
+        <i class="fas fa-triangle-exclamation"></i>
+        <span id="tcCoverageText">{{ threat_data.coverage_notice or '' }}</span>
+    </div>
+
+    <div class="row mb-4 g-3">
+        <div class="col-6 col-lg-3">
+            <div class="tc-kpi k-total">
+                <div class="l">Total Threats</div>
+                <div class="v" id="kTotal">{{ threat_data.total_threats }}</div>
+                <div class="s" id="kTotalSub">phishing &middot; malware &middot; spam</div>
+            </div>
+        </div>
+        <div class="col-6 col-lg-3">
+            <div class="tc-kpi k-phish">
+                <div class="l">Phishing</div>
+                <div class="v" id="kPhish">{{ threat_data.total_phishing }}</div>
+                <div class="s">credential theft</div>
+            </div>
+        </div>
+        <div class="col-6 col-lg-3">
+            <div class="tc-kpi k-malware">
+                <div class="l">Malware</div>
+                <div class="v" id="kMal">{{ threat_data.total_malware }}</div>
+                <div class="s">malicious content</div>
+            </div>
+        </div>
+        <div class="col-6 col-lg-3">
+            <div class="tc-kpi k-spam">
+                <div class="l">Spam</div>
+                <div class="v" id="kSpam">{{ threat_data.total_spam }}</div>
+                <div class="s">bulk unwanted</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row mb-4 g-3">
+        <div class="col-12">
+            <div class="tc-zero" id="tcZero"
+                 {% if threat_data.total_threats %}hidden{% endif %}>
+                <i class="fas fa-shield-check"></i>
                 <div>
-                    <div class="d-flex align-items-center gap-3">
-                        <h2><i class="fas fa-shield-virus"></i> Threat Console</h2>
-                        <span class="badge bg-primary fs-6 px-3 py-1">
-                            <i class="fas fa-clock"></i> Last 7 Days
-                        </span>
-                    </div>
-                    <p class="threat-subtitle fw-semibold">
-                        <i class="fas fa-database"></i>
-                        Real-time threat intelligence from emails received in the last 7 days
-                    </p>
+                    <strong>Zero threats in this period.</strong>
+                    Nothing needed attention &mdash; no phishing, malware or spam was detected.
                 </div>
             </div>
         </div>
     </div>
 
-    <!-- Global Threat Metrics - matches analytics stat cards -->
+    <!-- Three series, not six: promotion and newsletter are not threats, and a
+         six-line chart is visual noise. -->
     <div class="row mb-4 g-3">
-        <div class="col-12 col-sm-6 col-md-3">
-            <div class="card stat-card bg-primary text-white fade-in-up">
-                <div class="card-body">
-                    <div class="d-flex justify-content-between align-items-center">
-                        <div>
-                            <h6 class="card-subtitle mb-2">Total Emails</h6>
-                            <h2 class="card-title mb-0" id="totalEmails">{{ threat_data.total_emails }}</h2>
-                        </div>
-                        <div class="stat-icon">
-                            <i class="fas fa-envelope"></i>
-                        </div>
+        <div class="col-12 col-lg-6">
+            <div class="tc-card">
+                <div class="tc-head h-violet">
+                    <h5><i class="fas fa-chart-column"></i> Threats per day</h5>
+                    <small>Phishing, malware and spam by day</small>
+                </div>
+                <div class="tc-body">
+                    <div class="tc-chart" id="trendChartWrap" {% if threat_data.total_threats %}hidden{% endif %}><canvas id="threatTrendChart"></canvas></div>
+                    <div class="tc-empty" id="trendEmpty" {% if threat_data.total_threats %}hidden{% endif %}>
+                        <i class="fas fa-chart-column"></i>
+                        <span class="t">No threats to plot</span>
+                        <span class="s">No phishing, malware or spam was detected in this period.</span>
                     </div>
+                    <div class="tc-legend" id="trendLegend" {% if not threat_data.total_threats %}hidden{% endif %}></div>
                 </div>
             </div>
         </div>
-        
-        <div class="col-12 col-sm-6 col-md-3">
-            <div class="card stat-card bg-danger text-white fade-in-up">
-                <div class="card-body">
-                    <div class="d-flex justify-content-between align-items-center">
-                        <div>
-                            <h6 class="card-subtitle mb-2">Phishing Detected</h6>
-                            <h2 class="card-title mb-0" id="totalPhishing">{{ threat_data.total_phishing }}</h2>
-                        </div>
-                        <div class="stat-icon">
-                            <i class="fas fa-fish"></i>
-                        </div>
-                    </div>
+        <div class="col-12 col-lg-6">
+            <div class="tc-card">
+                <div class="tc-head h-red">
+                    <h5><i class="fas fa-bullseye"></i> Threat severity over time</h5>
+                    <small>Risk band of detected threats, per day</small>
                 </div>
-            </div>
-        </div>
-        
-        <div class="col-12 col-sm-6 col-md-3">
-            <div class="card stat-card text-white fade-in-up" style="background: linear-gradient(135deg, #6610f2 0%, #6f42c1 100%);">
-                <div class="card-body">
-                    <div class="d-flex justify-content-between align-items-center">
-                        <div>
-                            <h6 class="card-subtitle mb-2">Malware Detected</h6>
-                            <h2 class="card-title mb-0" id="totalMalware">{{ threat_data.total_malware }}</h2>
-                        </div>
-                        <div class="stat-icon">
-                            <i class="fas fa-virus"></i>
-                        </div>
+                <div class="tc-body">
+                    <div class="tc-chart" id="sevChartWrap" {% if threat_data.total_threats %}hidden{% endif %}><canvas id="threatSeverityChart"></canvas></div>
+                    <div class="tc-empty" id="sevEmpty" {% if threat_data.total_threats %}hidden{% endif %}>
+                        <i class="fas fa-bullseye"></i>
+                        <span class="t">No severity bands to plot</span>
+                        <span class="s">Risk bands only appear once a threat is detected.</span>
                     </div>
-                </div>
-            </div>
-        </div>
-        
-        <div class="col-12 col-sm-6 col-md-3">
-            <div class="card stat-card {% if threat_data.high_risk_percentage|default(0) < 15 %}bg-success text-white{% elif threat_data.high_risk_percentage|default(0) < 40 %}bg-warning text-dark{% else %}bg-danger text-white{% endif %} fade-in-up">
-                <div class="card-body">
-                    <div class="d-flex justify-content-between align-items-center">
-                        <div>
-                            <h6 class="card-subtitle mb-2">Risk Rate</h6>
-                            <h2 class="card-title mb-0" id="highRiskPercent">{{ threat_data.high_risk_percentage|default(0) }}%</h2>
-                            <small class="{% if threat_data.high_risk_percentage|default(0) < 15 %}text-white-50{% elif threat_data.high_risk_percentage|default(0) < 40 %}text-dark{% else %}text-white-50{% endif %}">
-                                {% if threat_data.high_risk_percentage|default(0) < 15 %}Low Risk{% elif threat_data.high_risk_percentage|default(0) < 40 %}Medium Risk{% else %}High Risk{% endif %}
-                            </small>
-                        </div>
-                        <div class="stat-icon">
-                            <i class="fas fa-exclamation-triangle"></i>
-                        </div>
-                    </div>
+                    <div class="tc-legend" id="sevLegend" {% if not threat_data.total_threats %}hidden{% endif %}></div>
                 </div>
             </div>
         </div>
     </div>
 
-    <!-- Category Distribution Chart -->
-    <div class="row mb-4 g-3">
+    <!-- The action list. The old page rendered the 30 most recent emails of ANY
+         category here: measured on live data, all 23 rows were newsletters and
+         promotions under a heading about threats. Filtered server-side now. -->
+    <div class="row">
         <div class="col-12">
-            <div class="card h-100 fade-in-up">
-                <div class="card-header bg-primary text-white d-flex justify-content-between align-items-center">
-                    <div>
-                        <h5 class="mb-0"><i class="fas fa-chart-pie"></i> Category Distribution</h5>
-                        <small>Email categories breakdown</small>
-                    </div>
-                    <span class="badge bg-light text-dark"><i class="fas fa-clock"></i> Last 7 Days</span>
+            <div class="tc-card">
+                <div class="tc-head h-attn">
+                    <h5><i class="fas fa-list-check"></i> Threats needing attention</h5>
+                    <small>Highest risk first</small>
                 </div>
-                <div class="card-body">
-                    <div class="chart-container" style="height: 280px;">
-                        <canvas id="categoryDistChart"></canvas>
-                    </div>
-                    <div id="categoryDistLegend" class="d-flex flex-wrap justify-content-center gap-3 mt-2" style="font-size:0.85rem;"></div>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- New Sections Row 1: Activity Timeline and Urgency Breakdown -->
-    <div class="row mb-4 g-3">
-        <!-- Threat Activity Timeline - IMPROVED HEADER COLOR -->
-        <div class="col-12 col-md-6">
-            <div class="card h-100 fade-in-up">
-                <div class="card-header text-white d-flex justify-content-between align-items-center" style="background: linear-gradient(135deg, #0ea5e9 0%, #0284c7 100%);">
-                    <div>
-                        <h5 class="mb-0"><i class="fas fa-stream"></i> Threat Activity Timeline</h5>
-                        <small>Recent email received activity</small>
-                    </div>
-                    <span class="badge bg-light text-dark"><i class="fas fa-clock"></i> Last 7 Days</span>
-                </div>
-                <div class="card-body p-0">
-                    {% if threat_data.activity_timeline %}
-                    <div class="timeline-container">
-                        {% for activity in threat_data.activity_timeline %}
-                        <div class="timeline-item">
-                            <div class="timeline-icon {{ activity.category }}">
-                                <i class="fas fa-{{ 'exclamation-triangle' if activity.category == 'spam' else 'skull-crossbones' if activity.category == 'phishing' else 'virus' if activity.category == 'malware' else 'newspaper' if activity.category == 'newsletter' else 'bullhorn' if activity.category == 'promotion' else 'check-circle' }}"></i>
-                            </div>
-                            <div class="timeline-content">
-                                <div class="timeline-subject">{{ activity.subject }}</div>
-                        <div class="timeline-meta">
-                                    {% set display_name = {
-                                        'legitimate': 'Not Spam',
-                                        'promotion': 'Promotion',
-                                        'phishing': 'Phishing',
-                                        'malware': 'Malware',
-                                        'newsletter': 'Newsletter',
-                                        'spam': 'Spam'
-                                    } %}
-                                    {% set risk_labels = {
-                                        'High': '🔴',
-                                        'Medium': '⚠️',
-                                        'Low': '🟢'
-                                    } %}
-                                    {% set risk_level = 'High' if activity.risk_score >= 61 else 'Medium' if activity.risk_score >= 41 else 'Low' %}
-                                    
-                                    <span class="category-badge {{ activity.category }}">{{ display_name.get(activity.category, activity.category.title()) }}</span>
-                                    <span class="risk-badge {{ risk_level.lower().replace(' ', '') }}">
-                                        {{ risk_labels.get(risk_level, '') }} Risk: {{ activity.risk_score }}
-                                    </span>
-                                    <span>{{ activity.sender }}</span>
-                                </div>
-                            </div>
-                            <div class="timeline-time">Received {{ activity.received_at_relative }}</div>
-                        </div>
-                        {% endfor %}
+                <div class="tc-body" id="tcTableHost">
+                    {% if threat_data.threat_timeline %}
+                    <div class="table-responsive" id="tcTableWrap">
+                        <table class="tc-table">
+                            <thead>
+                                <tr>
+                                    <th>#</th><th>Subject</th><th>Sender</th>
+                                    <th>Type</th><th>Risk</th><th>Received</th>
+                                </tr>
+                            </thead>
+                            <tbody id="tcTableBody">
+                                {% for t in threat_data.threat_timeline %}
+                                <tr>
+                                    <td>{{ loop.index }}</td>
+                                    <td>{{ t.subject }}</td>
+                                    <td class="tc-muted">{{ t.sender }}</td>
+                                    <td><span class="tc-badge" style="color:{{ t.category_color }}"><i class="fas {{ t.category_icon }}" aria-hidden="true"></i> {{ t.category|title }}</span></td>
+                                    <td><span class="tc-risk r-{{ t.risk_level|lower }}">{{ t.risk_score }}</span></td>
+                                    <td class="tc-muted" style="white-space:nowrap">{{ t.received_at }}</td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
                     </div>
                     {% else %}
-                    <div class="empty-state">
-                        <i class="fas fa-stream"></i>
-                        <p>No activity yet. Run analysis to see timeline.</p>
+                    <div class="tc-empty">
+                        <i class="fas fa-shield-check"></i>
+                        <span class="t">No threats needing attention</span>
+                        <span class="s">Nothing was classified as phishing, malware or spam in this period.</span>
                     </div>
                     {% endif %}
                 </div>
             </div>
         </div>
-        
-        <!-- Urgency Level Breakdown - CHANGED TO GRAPH -->
-        <div class="col-12 col-md-6">
-            <div class="card h-100 fade-in-up">
-                <div class="card-header bg-warning text-dark d-flex justify-content-between align-items-center">
-                    <div>
-                        <h5 class="mb-0"><i class="fas fa-bolt"></i> Urgency Level Trend</h5>
-                        <small>Email urgency by received date</small>
-                    </div>
-                    <span class="badge bg-light text-dark"><i class="fas fa-clock"></i> Last 7 Days</span>
-                </div>
-                <div class="card-body">
-                    <div class="chart-container" style="height: 280px;">
-                        <canvas id="urgencyTrendChart"></canvas>
-                    </div>
-                    <div id="urgencyTrendLegend" class="d-flex flex-wrap justify-content-center gap-3 mt-2" style="font-size:0.85rem;"></div>
-                </div>
-            </div>
-        </div>
     </div>
 
-    <!-- New Sections Row 2: Risk Distribution and Category Trend -->
-    <div class="row mb-4 g-3">
-        <!-- Risk Score Distribution - CHANGED TO GRAPH -->
-        <div class="col-12 col-md-6">
-            <div class="card h-100 fade-in-up">
-                <div class="card-header bg-danger text-white d-flex justify-content-between align-items-center">
-                    <div>
-                        <h5 class="mb-0"><i class="fas fa-chart-bar"></i> Risk Score Distribution</h5>
-                        <small>Risk scores by received date</small>
-                    </div>
-                    <span class="badge bg-light text-dark"><i class="fas fa-clock"></i> Last 7 Days</span>
-                </div>
-                <div class="card-body">
-                    <div class="chart-container" style="height: 280px;">
-                        <canvas id="riskDistChart"></canvas>
-                    </div>
-                    <div id="riskDistLegend" class="d-flex flex-wrap justify-content-center gap-3 mt-2" style="font-size:0.85rem;"></div>
-                </div>
-            </div>
-        </div>
-        
-        <!-- Category Trend Over Time - CHANGED TO SINGLE LINE -->
-        <div class="col-12 col-md-6">
-            <div class="card h-100 fade-in-up">
-                <div class="card-header bg-success text-white d-flex justify-content-between align-items-center">
-                    <div>
-                        <h5 class="mb-0"><i class="fas fa-chart-line"></i> Category Trend</h5>
-                        <small>Email categories by received date</small>
-                    </div>
-                    <span class="badge bg-light text-dark"><i class="fas fa-clock"></i> Last 7 Days</span>
-                </div>
-                <div class="card-body">
-                    <div class="chart-container" style="height: 280px;">
-                        <canvas id="categoryTrendChart"></canvas>
-                    </div>
-                    <div id="categoryTrendLegend" class="d-flex flex-wrap justify-content-center gap-3 mt-2" style="font-size:0.85rem;"></div>
-                </div>
-            </div>
-        </div>
-    </div>
 </div>
-
 {% endblock %}
 
 {% block extra_scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
-// ========================================
-// THREAT CONSOLE - DYNAMIC UPDATES
-// ========================================
+(function () {
+    'use strict';
 
-// Chart instances
-let categoryDistChart = null;
-let categoryTrendChart = null;
-let urgencyTrendChart = null;
-let riskDistChart = null;
+    var FRAGMENT_URL = {{ url_for('threat_console_fragment') | tojson }};
 
-// Initialize charts - matches analytics chart styling
-function initCharts() {
-    // CATEGORY_COLORS - Single source of truth matching CSS variables
-    const CATEGORY_COLORS = {
-        legitimate: '#22c55e',
-        spam: '#ef4444',
-        phishing: '#ff0800',
-        malware: '#6f42c1',
-        promotion: '#f97316',
-        newsletter: '#0ea5e9'
+    /* Same colours as CAT below. These two maps used to disagree -- the trend
+     * line drew Phishing #dc2626 while the legend and the table badge drew
+     * #ff0800, so one category read as two reds on a single page. Chart series
+     * now read from CAT directly, so there is one source, not two. */
+    var TREND_COLORS = { Phishing: '#ff0800', Malware: '#6f42c1', Spam: '#ef4444' };
+    var BAND = {
+        '70-100': { label: 'High (70-100)', color: '#dc2626' },
+        '41-69':  { label: 'Medium (41-69)', color: '#f59e0b' },
+        '0-40':   { label: 'Low (0-40)', color: '#22c55e' }
+    };
+    /* Icons are the app's own (app.py:2286 _cat_meta) and colours are the
+     * canonical CATEGORY_HEX / --color-* values, NOT the #dc2626 this file used
+     * for Phishing. That made one page show two different reds for the same
+     * category: the KPI tile was already --color-phishing #ff0800 while the
+     * legend, the chart bars and the table badge were #dc2626. One category,
+     * one colour, everywhere. */
+    var CAT = {
+        phishing: { label: 'Phishing', color: '#ff0800', icon: 'fa-skull-crossbones' },
+        malware:  { label: 'Malware',  color: '#6f42c1', icon: 'fa-virus' },
+        spam:     { label: 'Spam',     color: '#ef4444', icon: 'fa-exclamation-triangle' }
     };
 
-    function hexToRgba(hex, alpha) {
-        const r = parseInt(hex.slice(1, 3), 16);
-        const g = parseInt(hex.slice(3, 5), 16);
-        const b = parseInt(hex.slice(5, 7), 16);
-        return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    function css(n) {
+        return getComputedStyle(document.documentElement)
+            .getPropertyValue('--tc-' + n).trim();
+    }
+    function shortDate(iso) {
+        var d = new Date(iso + 'T00:00:00');
+        if (isNaN(d.getTime())) return iso;
+        return d.toLocaleDateString(navigator.language, { day: 'numeric', month: 'short' });
+    }
+    function esc(s) {
+        return String(s === null || s === undefined ? '' : s)
+            .replace(/[&<>"']/g, function (m) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;',
+                         '"': '&quot;', "'": '&#39;' }[m];
+            });
+    }
+    function sum(a) {
+        return (a || []).reduce(function (x, y) { return x + (y || 0); }, 0);
     }
 
-    // Category Distribution Doughnut Chart - dynamically sorted, 12 o'clock start
-    const rawLabels = {{ threat_data.chart_labels|default([]) | tojson | safe }};
-    const rawData = {{ threat_data.chart_data|default([]) | tojson | safe }};
-
-    // Sort descending by count, keep 0% slices, labels stay in sync
-    const sorted = rawLabels.map((l, i) => ({ label: l, count: rawData[i] || 0 }))
-                            .sort((a, b) => b.count - a.count);
-
-    const labels = sorted.map(s => s.label);
-    const data = sorted.map(s => s.count);
-
-    const labelColorMap = {
-        'Not Spam': CATEGORY_COLORS.legitimate,
-        'Spam': CATEGORY_COLORS.spam,
-        'Phishing': CATEGORY_COLORS.phishing,
-        'Malware': CATEGORY_COLORS.malware,
-        'Promotion': CATEGORY_COLORS.promotion,
-        'Newsletter': CATEGORY_COLORS.newsletter
+/* Icons are the app's own, from _cat_meta() at app.py:2286, so a category looks
+     * identical here, on the results page and in the Inbox Analytics donut.
+     * The tooltip text is what each series actually MEANS -- the coloured dot
+     * never said that. */
+    var SERIES_TIP = {
+        'Phishing': { icon: 'fa-skull-crossbones',
+                      tip: 'Credential-stealing or fraudulent mail. Treat as hostile.' },
+        'Malware':  { icon: 'fa-virus',
+                      tip: 'Messages carrying malicious content or attachments.' },
+        'Spam':     { icon: 'fa-exclamation-triangle',
+                      tip: 'Bulk unwanted mail.' },
+        'High (70-100)': { icon: 'fa-bolt',
+                      tip: 'Threats scored 70 or above. Treat as hostile.' },
+        'Medium (41-69)': { icon: 'fa-exclamation-triangle',
+                      tip: 'Threats scored 41-69. Worth a closer look.' },
+        'Low (0-40)': { icon: 'fa-shield-alt',
+                      tip: 'Threats scored 40 or below. Lowest severity band.' }
     };
 
-    const ctx = document.getElementById('categoryDistChart').getContext('2d');
-    categoryDistChart = new Chart(ctx, {
-        type: 'doughnut',
-        data: {
-            labels,
-            datasets: [{
-                data,
-                backgroundColor: labels.map(l => hexToRgba(labelColorMap[l] || '#888', 1)),
-                borderColor: labels.map(l => hexToRgba(labelColorMap[l] || '#888', 1)),
-                borderWidth: 1
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            rotation: 0,
-            plugins: {
-                legend: {
-                    display: false
-                },
-                tooltip: {
-                    enabled: false,
-                    external: function(context) {
-                        let el = document.getElementById('distTooltip');
-                        if (!el) {
-                            el = document.createElement('div');
-                            el.id = 'distTooltip';
-                            el.style.cssText = 'position:fixed;background:#1e293b;color:#fff;padding:10px 14px;border-radius:8px;font-size:0.85rem;pointer-events:none;opacity:0;z-index:1000;box-shadow:0 4px 12px rgba(0,0,0,0.3);transition:opacity 0.2s ease';
-                            document.body.appendChild(el);
-                        }
-                        const tooltip = context.tooltip;
-                        if (tooltip.opacity === 0 || !tooltip.dataPoints || tooltip.dataPoints.length === 0) {
-                            el.style.opacity = '0';
-                            return;
-                        }
-                        const dp = tooltip.dataPoints[0];
-                        const label = dp.label;
-                        const count = dp.parsed || 0;
+    function legendItem(label, count, color, zero) {
+        var m = SERIES_TIP[label] || { icon: 'fa-circle', tip: label };
+        return '<span class="lg' + (zero ? ' zero' : '') + '" tabindex="0"' +
+            ' data-tip="' + esc(m.tip) + '"' +
+            ' aria-label="' + esc(label) + '. ' + esc(m.tip) + '"' +
+            ' style="--lc:' + color + '">' +
+            '<i class="ic fas ' + m.icon + '" aria-hidden="true"></i>' +
+            '<span class="n">' + esc(label) + '</span>' +
+            (count === null ? '' : ' (' + count + ')') +
+            '</span>';
+    }
 
-                        const donutIcons = {
-                            'Not Spam': { icon: 'check-circle', color: '#22c55e' },
-                            'Spam': { icon: 'exclamation-triangle', color: '#ef4444' },
-                            'Phishing': { icon: 'skull-crossbones', color: '#ff0800' },
-                            'Malware': { icon: 'virus', color: '#6f42c1' },
-                            'Promotion': { icon: 'bullhorn', color: '#f97316' },
-                            'Newsletter': { icon: 'newspaper', color: '#0ea5e9' }
-                        };
-                        const info = donutIcons[label] || { icon: 'tag', color: '#888' };
-
-                        el.innerHTML = `<div style="margin:3px 0;"><i class="fas fa-${info.icon}" style="color:${info.color};width:18px;text-align:center;margin-right:6px;"></i>${label}: ${count} emails</div>`;
-                        requestAnimationFrame(() => {
-                            el.style.opacity = '1';
-                        });
-
-                        const pos = context.chart.canvas.getBoundingClientRect();
-                        let left = pos.left + tooltip.caretX + 12;
-                        let top = pos.top + tooltip.caretY - 10;
-                        if (left + el.offsetWidth > window.innerWidth - 10) left = pos.left + tooltip.caretX - el.offsetWidth - 12;
-                        if (top < 0) top = 0;
-                        el.style.left = left + 'px';
-                        el.style.top = top + 'px';
-                    }
-                }
-            }
-        }
-    });
-
-    // Custom FA icon legend for donut chart
-    const legendEl = document.getElementById('categoryDistLegend');
-    const legendIcons = {
-        'Not Spam': { icon: 'check-circle', color: '#22c55e' },
-        'Spam': { icon: 'exclamation-triangle', color: '#ef4444' },
-        'Phishing': { icon: 'skull-crossbones', color: '#ff0800' },
-        'Malware': { icon: 'virus', color: '#6f42c1' },
-        'Promotion': { icon: 'bullhorn', color: '#f97316' },
-        'Newsletter': { icon: 'newspaper', color: '#0ea5e9' }
-    };
-    if (legendEl) {
-        legendEl.innerHTML = labels.map(l => {
-            const info = legendIcons[l] || { icon: 'tag', color: '#888' };
-            return `<span><i class="fas fa-${info.icon}" style="color:${info.color};width:18px;text-align:center;margin-right:4px;"></i> ${l}</span>`;
+    function legend(id, labels, colors, totals) {
+        var el = document.getElementById(id);
+        if (!el) return;
+        el.innerHTML = labels.map(function (l, i) {
+            return legendItem(l, totals[i], colors[i], !totals[i]);
         }).join('');
     }
 
-    // Locale-aware chart date formatter
-    function fmtChartDate(dateStr) {
-        return new Date(dateStr + 'T00:00:00').toLocaleDateString(navigator.language, { day: 'numeric', month: 'short' });
-    }
-
-    // Category Trend - SINGLE LINE CHART with tooltips
-    const trendDates = {{ threat_data.category_trend_dates|default([]) | tojson | safe }};
-    const trendDataObj = {{ threat_data.category_trend_data|default({}) | tojson | safe }};
-
-    // Calculate total emails per day for single line
-    const totalByDay = trendDates.map((date, i) => {
-        return (trendDataObj.legitimate?.[i] || 0) +
-               (trendDataObj.spam?.[i] || 0) +
-               (trendDataObj.phishing?.[i] || 0) +
-               (trendDataObj.malware?.[i] || 0) +
-               (trendDataObj.promotion?.[i] || 0) +
-               (trendDataObj.newsletter?.[i] || 0);
-    });
-
-    const trendAreaCtx = document.getElementById('categoryTrendChart').getContext('2d');
-    categoryTrendChart = new Chart(trendAreaCtx, {
-        type: 'line',
-        data: {
-            labels: trendDates,
-            datasets: [{
-                label: 'Total Emails',
-                data: totalByDay,
-                borderColor: 'rgba(14, 165, 233, 1)',
-                backgroundColor: 'rgba(14, 165, 233, 0.2)',
-                fill: true,
-                tension: 0.4,
-                borderWidth: 3,
-                pointBackgroundColor: 'rgba(14, 165, 233, 1)',
-                pointBorderColor: '#fff',
-                pointRadius: 5,
-                pointHoverRadius: 7
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            interaction: {
-                mode: 'index',
-                intersect: false,
-            },
-            plugins: {
-                legend: {
-                    display: false
-                },
-                tooltip: {
-                    enabled: false,
-                    external: function(context) {
-                        let el = document.getElementById('chartTooltip');
-                        if (!el) {
-                            el = document.createElement('div');
-                            el.id = 'chartTooltip';
-                            el.style.cssText = 'position:fixed;background:#1e293b;color:#fff;padding:10px 14px;border-radius:8px;font-size:0.85rem;pointer-events:none;opacity:0;z-index:1000;box-shadow:0 4px 12px rgba(0,0,0,0.3);transition:opacity 0.2s ease, left 0.12s ease, top 0.12s ease';
-                            document.body.appendChild(el);
-                        }
-                        const tooltip = context.tooltip;
-                        if (tooltip.opacity === 0 || !tooltip.dataPoints || tooltip.dataPoints.length === 0) {
-                            el.style.opacity = '0';
-                            return;
-                        }
-                        const dp = tooltip.dataPoints[0];
-                        const dateIndex = dp.dataIndex;
-                        const date = tooltip.title[0];
-                        const formattedDate = fmtChartDate(date);
-
-                        if (el.dataset.prevDate && el.dataset.prevDate !== date) {
-                            el.style.opacity = '0.3';
-                        }
-                        el.dataset.prevDate = date;
-
-                        const catConfig = [
-                            { key: 'legitimate', name: 'Not Spam', icon: 'check-circle', color: '#22c55e' },
-                            { key: 'spam', name: 'Spam', icon: 'exclamation-triangle', color: '#ef4444' },
-                            { key: 'phishing', name: 'Phishing', icon: 'skull-crossbones', color: '#ff0800' },
-                            { key: 'malware', name: 'Malware', icon: 'virus', color: '#6f42c1' },
-                            { key: 'promotion', name: 'Promotion', icon: 'bullhorn', color: '#f97316' },
-                            { key: 'newsletter', name: 'Newsletter', icon: 'newspaper', color: '#0ea5e9' }
-                        ];
-
-                        let html = `<div style="font-weight:700;margin-bottom:6px;border-bottom:1px solid rgba(255,255,255,0.15);padding-bottom:5px;">${formattedDate}</div>`;
-                        for (const c of catConfig) {
-                            const count = trendDataObj[c.key]?.[dateIndex] || 0;
-                            if (count > 0) {
-                                html += `<div style="margin:3px 0;"><i class="fas fa-${c.icon}" style="color:${c.color};width:18px;text-align:center;margin-right:6px;"></i>${c.name}: ${count}</div>`;
-                            }
-                        }
-                        html += `<div style="margin:3px 0;padding-top:4px;border-top:1px solid rgba(255,255,255,0.15);"><i class="fas fa-envelope" style="color:#14b8a6;width:18px;text-align:center;margin-right:6px;"></i>Total: ${totalByDay[dateIndex]}</div>`;
-
-                        el.innerHTML = html;
-                        requestAnimationFrame(() => {
-                            el.style.opacity = '1';
-                        });
-
-                        const pos = context.chart.canvas.getBoundingClientRect();
-                        let left = pos.left + tooltip.caretX + 12;
-                        let top = pos.top + tooltip.caretY - 10;
-                        if (left + el.offsetWidth > window.innerWidth - 10) left = pos.left + tooltip.caretX - el.offsetWidth - 12;
-                        if (top < 0) top = 0;
-                        el.style.left = left + 'px';
-                        el.style.top = top + 'px';
-                    }
-                }
-            },
-            skipNull: false,
-            barPercentage: 0.8,
-            categoryPercentage: 0.9,
-            scales: {
-                x: {
-                    title: {
-                        display: true,
-                        text: 'Received Date'
-                    },
-                    stacked: false,
-                    ticks: {
-                        callback: function(v, i) { return fmtChartDate(trendDates[i]); }
-                    }
-                },
-                y: {
-                    beginAtZero: true,
-                    ticks: {
-                        stepSize: 1
-                    },
-                    title: {
-                        display: true,
-                        text: 'Email Count'
-                    },
-                    stacked: false
-                }
+    /* Custom DOM tooltip so each row carries its FontAwesome glyph instead of a
+     * bare coloured point. Chart.js cannot render an <i> inside its own
+     * tooltip, which is why this uses the `external` hook. Mirrors Inbox
+     * Analytics so the two pages cannot drift. */
+    function makeChartTip(iconFor) {
+        return function (context) {
+            var chart = context.chart;
+            var tt = context.tooltip;
+            var host = chart.canvas.parentNode;
+            var el = host.querySelector('.chart-tip');
+            if (!el) {
+                el = document.createElement('div');
+                el.className = 'chart-tip';
+                host.appendChild(el);
             }
-        }
-    });
+            if (!tt || tt.opacity === 0) {
+                el.style.opacity = '0';
+                return;
+            }
+            var rows = (tt.dataPoints || []).map(function (dp) {
+                var ic = iconFor ? (iconFor(dp) || 'fa-circle') : 'fa-circle';
+                var label = dp.dataset.label || '';
+                /* A doughnut parses each point to a plain NUMBER; a line/bar
+                 * parses to {x, y}. Reading dp.parsed.y unconditionally made
+                 * every doughnut tooltip show a label and no value at all. */
+                var p = dp.parsed;
+                var num = (p && typeof p === 'object') ? p.y : p;
+                var val = (dp.dataset.yLabel !== undefined && dp.dataset.yLabel !== null)
+                    ? dp.dataset.yLabel : num;
+                var col = (dp.element && dp.element.options && dp.element.options.backgroundColor)
+                    || dp.dataset.backgroundColor || dp.dataset.borderColor || '#94a3b8';
+                return '<div class="r">' +
+                    '<i class="ic fas ' + ic + '" style="color:' + col + '" aria-hidden="true"></i>' +
+                    '<span class="l">' + esc(label) + '</span>' +
+                    '<span class="v">' + esc(val) + '</span></div>';
+            }).join('');
+            el.innerHTML = tt.title.length
+                ? '<div class="t">' + esc(tt.title[0]) + '</div>' + rows
+                : rows;
 
-    // Custom FA icon legend for category trend chart
-    const trendLegendEl = document.getElementById('categoryTrendLegend');
-    const trendLegendIcons = [
-        { label: 'Total Emails', icon: 'envelope', color: '#14b8a6' },
-        { key: 'legitimate', name: 'Not Spam', icon: 'check-circle', color: '#22c55e' },
-        { key: 'spam', name: 'Spam', icon: 'exclamation-triangle', color: '#ef4444' },
-        { key: 'phishing', name: 'Phishing', icon: 'skull-crossbones', color: '#ff0800' },
-        { key: 'malware', name: 'Malware', icon: 'virus', color: '#6f42c1' },
-        { key: 'promotion', name: 'Promotion', icon: 'bullhorn', color: '#f97316' },
-        { key: 'newsletter', name: 'Newsletter', icon: 'newspaper', color: '#0ea5e9' }
-    ];
-    if (trendLegendEl) {
-        trendLegendEl.innerHTML = trendLegendIcons.map(c =>
-            `<span><i class="fas fa-${c.icon}" style="color:${c.color};width:18px;text-align:center;margin-right:4px;"></i> ${c.name || c.label}</span>`
-        ).join('');
+            var cb = chart.canvas.getBoundingClientRect();
+            var w = el.offsetWidth, h = el.offsetHeight;
+            var x = tt.caretX - w / 2;
+            x = Math.max(2, Math.min(x, cb.width - w - 2));
+            var y = tt.caretY - h - 12;
+            if (y < 2) y = tt.caretY + 14;
+            el.style.left = x + 'px';
+            el.style.top = y + 'px';
+            el.style.opacity = '1';
+        };
     }
 
-    // Urgency Trend Chart - GROUPED BAR CHART (side-by-side bars)
-    const urgencyDates = {{ threat_data.urgency_trend_dates|default([]) | tojson | safe }};
-    const urgencyData = {{ threat_data.urgency_trend_data|default({}) | tojson | safe }};
+    /* One tooltip look for both charts, mirroring Inbox Analytics' chartTooltip
+     * so the two pages cannot drift apart visually. */
+    function chartTooltip(extra) {
+        var base = {
+            backgroundColor: 'rgba(15, 23, 42, .96)',
+            titleColor: '#f8fafc',
+            bodyColor: '#e2e8f0',
+            borderColor: 'rgba(148, 163, 184, .35)',
+            borderWidth: 1,
+            cornerRadius: 8,
+            padding: 10,
+            boxPadding: 5,
+            usePointStyle: true,
+            titleFont: { size: 12.5, weight: 'bold' },
+            bodyFont: { size: 12 },
+            displayColors: true,
+            caretSize: 5
+        };
+        if (extra) {
+            Object.keys(extra).forEach(function (k) { base[k] = extra[k]; });
+        }
+        return base;
+    }
 
-    const urgencyCtx = document.getElementById('urgencyTrendChart').getContext('2d');
-    urgencyTrendChart = new Chart(urgencyCtx, {
-        type: 'bar',
-        data: {
-            labels: urgencyDates,
-            datasets: [
-                {
-                    label: 'High Urgency',
-                    data: urgencyData.High || [],
-                    backgroundColor: 'rgba(220, 53, 69, 0.8)',
-                    borderColor: 'rgba(220, 53, 69, 1)',
-                    borderWidth: 2,
-                    borderRadius: 4
-                },
-                {
-                    label: 'Medium Urgency',
-                    data: urgencyData.Medium || [],
-                    backgroundColor: 'rgba(255, 193, 7, 0.8)',
-                    borderColor: 'rgba(255, 193, 7, 1)',
-                    borderWidth: 2,
-                    borderRadius: 4
-                },
-                {
-                    label: 'Low Urgency',
-                    data: urgencyData.Low || [],
-                    backgroundColor: 'rgba(40, 167, 69, 0.8)',
-                    borderColor: 'rgba(40, 167, 69, 1)',
-                    borderWidth: 2,
-                    borderRadius: 4
-                }
-            ]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            interaction: {
-                mode: 'index',
-                intersect: false
-            },
+    function stackedOptions(yLabel) {
+        return {
+            responsive: true, maintainAspectRatio: false,
+            /* Same rule as Inbox Analytics: resolve to the nearest column rather
+             * than requiring the pointer to land on a bar. */
+            interaction: { mode: 'index', intersect: false },
             plugins: {
-                legend: {
-                    display: false
-                },
-                tooltip: {
+                legend: { display: false },
+                tooltip: chartTooltip({
+                    mode: 'index', intersect: false,
                     enabled: false,
-                    external: function(context) {
-                        let el = document.getElementById('urgencyTooltip');
-                        if (!el) {
-                            el = document.createElement('div');
-                            el.id = 'urgencyTooltip';
-                            el.style.cssText = 'position:fixed;background:#1e293b;color:#fff;padding:10px 14px;border-radius:8px;font-size:0.85rem;pointer-events:none;opacity:0;z-index:1000;box-shadow:0 4px 12px rgba(0,0,0,0.3);transition:opacity 0.2s ease, left 0.12s ease, top 0.12s ease';
-                            document.body.appendChild(el);
-                        }
-                        const tooltip = context.tooltip;
-                        if (tooltip.opacity === 0 || !tooltip.dataPoints || tooltip.dataPoints.length === 0) {
-                            el.style.opacity = '0';
-                            return;
-                        }
-                        const date = tooltip.title[0];
-                        const formattedDate = fmtChartDate(date);
-                        if (el.dataset.prevDate && el.dataset.prevDate !== date) {
-                            el.style.opacity = '0.3';
-                        }
-                        el.dataset.prevDate = date;
-
-                        const urgencyConfig = [
-                            { label: 'High Urgency', icon: 'exclamation-circle', color: '#ef4444' },
-                            { label: 'Medium Urgency', icon: 'clock', color: '#f97316' },
-                            { label: 'Low Urgency', icon: 'check-circle', color: '#22c55e' }
-                        ];
-
-                        let html = `<div style="font-weight:700;margin-bottom:6px;border-bottom:1px solid rgba(255,255,255,0.15);padding-bottom:5px;">${formattedDate}</div>`;
-                        for (const u of urgencyConfig) {
-                            const dp = tooltip.dataPoints.find(d => d.dataset.label === u.label);
-                            if (dp && dp.parsed.y > 0) {
-                                html += `<div style="margin:3px 0;"><i class="fas fa-${u.icon}" style="color:${u.color};width:18px;text-align:center;margin-right:6px;"></i>${u.label}: ${dp.parsed.y} emails</div>`;
-                            }
-                        }
-
-                        el.innerHTML = html;
-                        requestAnimationFrame(() => {
-                            el.style.opacity = '1';
-                        });
-
-                        const pos = context.chart.canvas.getBoundingClientRect();
-                        let left = pos.left + tooltip.caretX + 12;
-                        let top = pos.top + tooltip.caretY - 10;
-                        if (left + el.offsetWidth > window.innerWidth - 10) left = pos.left + tooltip.caretX - el.offsetWidth - 12;
-                        if (top < 0) top = 0;
-                        el.style.left = left + 'px';
-                        el.style.top = top + 'px';
-                    }
-                }
+                    external: makeChartTip(function (dp) {
+                        return (SERIES_TIP[dp.dataset.label] || {}).icon
+                            || 'fa-circle';
+                    })
+                })
             },
             scales: {
-                x: {
-                    title: {
-                        display: true,
-                        text: 'Received Date'
-                    },
-                    stacked: true,
-                    ticks: {
-                        callback: function(v, i) { return fmtChartDate(urgencyDates[i]); }
-                    }
-                },
-                y: {
-                    beginAtZero: true,
-                    ticks: {
-                        stepSize: 1
-                    },
-                    title: {
-                        display: true,
-                        text: 'Email Count'
-                    },
-                    stacked: true
-                }
+                x: { stacked: true, grid: { display: false },
+                     /* The 'Last Scan' axis is sized to hold every scanned day,
+                        which can be six months. maxTicksLimit thins the LABELS
+                        so they never collide; the bars themselves are all kept,
+                        because dropping data to tidy an axis would make the
+                        chart disagree with the threat count above it. */
+                     ticks: { color: css('muted'), maxRotation: 0,
+                              autoSkip: true, maxTicksLimit: 14,
+                              autoSkipPadding: 8 } },
+                y: { stacked: true, beginAtZero: true,
+                     title: { display: true, text: yLabel,
+                              color: css('muted'), font: { weight: 'bold' } },
+                     grid: { color: css('grid') || 'rgba(148,163,184,.22)' },
+                     ticks: { color: css('muted'), precision: 0 } }
             }
-        }
-    });
-
-    // Custom FA icon legend for urgency trend chart
-    const urgencyLegendEl = document.getElementById('urgencyTrendLegend');
-    const urgencyLegendIcons = [
-        { label: 'High Urgency', icon: 'exclamation-circle', color: '#ef4444' },
-        { label: 'Medium Urgency', icon: 'clock', color: '#f97316' },
-        { label: 'Low Urgency', icon: 'check-circle', color: '#22c55e' }
-    ];
-    const urgencyTotals = Object.fromEntries(
-        [['High Urgency', urgencyData.High], ['Medium Urgency', urgencyData.Medium], ['Low Urgency', urgencyData.Low]]
-            .map(([k, v]) => [k, v ? v.reduce((a, b) => a + b, 0) : 0])
-    );
-    if (urgencyLegendEl) {
-        urgencyLegendEl.innerHTML = urgencyLegendIcons.map(u => {
-            const t = urgencyTotals[u.label];
-            return `<span style="${t === 0 ? 'opacity:0.5' : ''}"><i class="fas fa-${u.icon}" style="color:${u.color};width:18px;text-align:center;margin-right:4px;"></i> ${u.label}: ${t} emails</span>`;
-        }).join('');
+        };
     }
 
-    // Risk Distribution Chart - ✅ GROUPED BAR CHART (No more overlapping noisy lines)
-    const riskDates = {{ threat_data.risk_dist_dates|default([]) | tojson | safe }};
-    const riskData = {{ threat_data.risk_dist_data|default({}) | tojson | safe }};
+    var trendChart = null, sevChart = null;
 
-    const riskCtx = document.getElementById('riskDistChart').getContext('2d');
-    riskDistChart = new Chart(riskCtx, {
-        type: 'bar',
-        data: {
-            labels: riskDates,
-            datasets: [
-                {
-                    label: 'Low (0-40)',
-                    data: riskData['0-40'] || [],
-                    backgroundColor: 'rgba(40, 167, 69, 0.8)',
-                    borderColor: '#28a745',
-                    borderWidth: 2,
-                    borderRadius: 4
-                },
-                {
-                    label: 'Medium (41-60)',
-                    data: riskData['41-60'] || [],
-                    backgroundColor: 'rgba(255, 193, 7, 0.8)',
-                    borderColor: '#ffc107',
-                    borderWidth: 2,
-                    borderRadius: 4
-                },
-                {
-                    label: 'High (61-100)',
-                    data: riskData['61-100'] || [],
-                    backgroundColor: 'rgba(220, 53, 69, 0.8)',
-                    borderColor: '#dc3545',
-                    borderWidth: 2,
-                    borderRadius: 4
-                }
-            ]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            interaction: {
-                mode: 'index',
-                intersect: false
+    function buildTrend(data) {
+        var ctx = document.getElementById('threatTrendChart');
+        if (!ctx) return;
+        var series = data.trend_series || ['Phishing', 'Malware', 'Spam'];
+        trendChart = new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: (data.trend_dates || []).map(shortDate),
+                datasets: series.map(function (n) {
+                    var c = TREND_COLORS[n] || '#94a3b8';
+                    return { label: n, data: (data.trend_data || {})[n] || [],
+                             backgroundColor: c, borderColor: c,
+                             borderWidth: 0, borderRadius: 3 };
+                })
             },
-            plugins: {
-                legend: {
-                    display: false
-                },
-                tooltip: {
-                    enabled: false,
-                    external: function(context) {
-                        let el = document.getElementById('riskTooltip');
-                        if (!el) {
-                            el = document.createElement('div');
-                            el.id = 'riskTooltip';
-                            el.style.cssText = 'position:fixed;background:#1e293b;color:#fff;padding:10px 14px;border-radius:8px;font-size:0.85rem;pointer-events:none;opacity:0;z-index:1000;box-shadow:0 4px 12px rgba(0,0,0,0.3);transition:opacity 0.2s ease, left 0.12s ease, top 0.12s ease';
-                            document.body.appendChild(el);
-                        }
-                        const tooltip = context.tooltip;
-                        if (tooltip.opacity === 0 || !tooltip.dataPoints || tooltip.dataPoints.length === 0) {
-                            el.style.opacity = '0';
-                            return;
-                        }
-                        const date = tooltip.title[0];
-                        const formattedDate = fmtChartDate(date);
-                        if (el.dataset.prevDate && el.dataset.prevDate !== date) {
-                            el.style.opacity = '0.3';
-                        }
-                        el.dataset.prevDate = date;
+            options: stackedOptions('Email Count')
+        });
+        legend('trendLegend', series,
+            series.map(function (n) { return TREND_COLORS[n] || '#94a3b8'; }),
+            series.map(function (n) { return sum((data.trend_data || {})[n]); }));
+    }
 
-                        const riskConfig = [
-                            { label: 'Low (0-40)', icon: 'shield-alt', color: '#22c55e' },
-                            { label: 'Medium (41-60)', icon: 'exclamation-triangle', color: '#f97316' },
-                            { label: 'High (61-100)', icon: 'bolt', color: '#ef4444' }
-                        ];
-
-                        let html = `<div style="font-weight:700;margin-bottom:6px;border-bottom:1px solid rgba(255,255,255,0.15);padding-bottom:5px;">${formattedDate}</div>`;
-                        for (const r of riskConfig) {
-                            const dp = tooltip.dataPoints.find(d => d.dataset.label === r.label);
-                            if (dp && dp.parsed.y > 0) {
-                                html += `<div style="margin:3px 0;"><i class="fas fa-${r.icon}" style="color:${r.color};width:18px;text-align:center;margin-right:6px;"></i>${r.label}: ${dp.parsed.y} emails</div>`;
-                            }
-                        }
-
-                        el.innerHTML = html;
-                        requestAnimationFrame(() => {
-                            el.style.opacity = '1';
-                        });
-
-                        const pos = context.chart.canvas.getBoundingClientRect();
-                        let left = pos.left + tooltip.caretX + 12;
-                        let top = pos.top + tooltip.caretY - 10;
-                        if (left + el.offsetWidth > window.innerWidth - 10) left = pos.left + tooltip.caretX - el.offsetWidth - 12;
-                        if (top < 0) top = 0;
-                        el.style.left = left + 'px';
-                        el.style.top = top + 'px';
-                    }
-                }
+    function buildSeverity(data) {
+        var ctx = document.getElementById('threatSeverityChart');
+        if (!ctx) return;
+        var bands = data.severity_bands || ['70-100', '41-69', '0-40'];
+        sevChart = new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: (data.severity_dates || []).map(shortDate),
+                datasets: bands.map(function (b) {
+                    var meta = BAND[b] || { label: b, color: '#94a3b8' };
+                    return { label: meta.label, data: (data.severity_data || {})[b] || [],
+                             backgroundColor: meta.color,
+                             borderWidth: 0, borderRadius: 3 };
+                })
             },
-            scales: {
-                x: {
-                    title: {
-                        display: true,
-                        text: 'Received Date'
-                    },
-                    stacked: true,
-                    ticks: {
-                        callback: function(v, i) { return fmtChartDate(riskDates[i]); }
-                    }
-                },
-                y: {
-                    beginAtZero: true,
-                    ticks: {
-                        stepSize: 1
-                    },
-                    title: {
-                        display: true,
-                        text: 'Email Count'
-                    },
-                    stacked: true
-                }
-            }
+            options: stackedOptions('Threats')
+        });
+        legend('sevLegend',
+            bands.map(function (b) { return (BAND[b] || {}).label || b; }),
+            bands.map(function (b) { return (BAND[b] || {}).color || '#94a3b8'; }),
+            bands.map(function (b) { return sum((data.severity_data || {})[b]); }));
+    }
+
+    function setText(id, v) {
+        var el = document.getElementById(id);
+        if (el && el.textContent !== String(v)) el.textContent = v;
+    }
+
+    /* Swap a canvas for its empty state, hiding the legend too -- a legend
+     * listing every series at (0) under an empty chart is pure noise. */
+    function setEmpty(wrapId, emptyId, isEmpty, legendId) {
+        var w = document.getElementById(wrapId);
+        var e = document.getElementById(emptyId);
+        var l = legendId ? document.getElementById(legendId) : null;
+        if (w) w.hidden = !!isEmpty;
+        if (e) e.hidden = !isEmpty;
+        if (l) l.hidden = !!isEmpty;
+    }
+
+    /* Both charts plot threats, so both are empty in the same case: the period
+     * contained no phishing, malware or spam. */
+    function applyEmptyStates(data) {
+        var none = !data || !data.total_threats;
+        setEmpty('trendChartWrap', 'trendEmpty', none, 'trendLegend');
+        setEmpty('sevChartWrap', 'sevEmpty', none, 'sevLegend');
+    }
+
+    function renderTable(rows) {
+        var host = document.getElementById('tcTableHost');
+        var wrap = document.getElementById('tcTableWrap');
+        if (!host) return;
+        if (!rows.length) {
+            /* Hide the table too, not just replace it: an empty
+               SUBJECT/SENDER/... header above the message reads as a broken
+               table rather than as "there is nothing to list". */
+            if (wrap) wrap.hidden = true;
+            host.innerHTML = '<div class="tc-empty">' +
+                '<i class="fas fa-shield-check"></i>' +
+                '<span class="t">No threats needing attention</span>' +
+                '<span class="s">Nothing was classified as phishing, ' +
+                'malware or spam in this period.</span></div>';
+            return;
         }
+        if (wrap) wrap.hidden = false;
+        /* The regenerated markup carries the SAME id as the server-rendered one.
+         * Without it the first swap would destroy #tcTableWrap and every later
+         * empty render would have no wrapper left to hide. */
+        host.innerHTML =
+            '<div class="table-responsive" id="tcTableWrap">' +
+            '<table class="tc-table"><thead><tr>' +
+            '<th>#</th><th>Subject</th><th>Sender</th><th>Type</th>' +
+            '<th>Risk</th><th>Received</th></tr></thead><tbody>' +
+            rows.map(function (t, i) {
+                var cat = t.category || '';
+                var meta = CAT[cat] || { label: cat, color: '#94a3b8',
+                                          icon: 'fa-tag' };
+                /* The server ships category_icon / category_color on each
+                 * timeline row, so a swap renders byte-identical badges to the
+                 * first server-rendered paint. CAT is only the fallback. */
+                var mIcon = t.category_icon || meta.icon || 'fa-tag';
+                var mColor = t.category_color || meta.color;
+                var lvl = String(t.risk_level || 'low').toLowerCase();
+                return '<tr><td>' + (i + 1) + '</td>' +
+                    '<td>' + esc(t.subject) + '</td>' +
+                    '<td class="tc-muted">' + esc(t.sender) + '</td>' +
+                    '<td><span class="tc-badge" style="color:' + mColor + '">' +
+                        '<i class="fas ' + esc(mIcon) + '" aria-hidden="true"></i> ' +
+                        esc(meta.label) + '</span></td>' +
+                    '<td><span class="tc-risk r-' + esc(lvl) + '">' +
+                        esc(t.risk_score) + '</span></td>' +
+                    '<td class="tc-muted" style="white-space:nowrap">' +
+                        esc(t.received_at) + '</td></tr>';
+            }).join('') + '</tbody></table></div>';
+    }
+
+    function snapshotScroll() {
+        var bar = document.querySelector('.tc-window-sticky');
+        return { y: window.scrollY || 0,
+                 barTop: bar ? bar.getBoundingClientRect().top : null };
+    }
+    function restoreScroll(s) {
+        if (!s) return;
+        var bar = document.querySelector('.tc-window-sticky');
+        var delta = (s.barTop !== null && bar)
+            ? (bar.getBoundingClientRect().top - s.barTop) : 0;
+        window.scrollTo(0, Math.max(0, s.y + delta));
+    }
+
+    function apply(data) {
+        if (!data) return;
+
+        /* An empty window comes back as HTTP 409 {error:no_data}, not a payload.
+         * It used to be swallowed (`if (!data) return`), leaving the PREVIOUS
+         * window's threat counts and charts on screen under the NEW window's
+         * heading -- silently wrong rather than blank. Render it as empty. */
+        var empty = !!data.__empty;
+
+        setText('kTotal', empty ? 0 : data.total_threats);
+        setText('kTotalSub', empty ? '0 emails analysed'
+                                   : (data.emails_in_window || 0) + ' emails analysed');
+        setText('kPhish', empty ? 0 : data.total_phishing);
+        setText('kMal', empty ? 0 : data.total_malware);
+        setText('kSpam', empty ? 0 : data.total_spam);
+        setText('tcScopeLabel',
+            (data.window === 'scan' && data.scope_label)
+                ? 'for ' + data.scope_label
+                : 'for ' + data.window_label + ' Emails');
+
+        var cov = document.getElementById('tcCoverage');
+        var covT = document.getElementById('tcCoverageText');
+        if (covT) covT.textContent = empty ? '' : (data.coverage_notice || '');
+        if (cov) cov.style.display = (!empty && data.coverage_notice) ? '' : 'none';
+
+        var z = document.getElementById('tcZero');
+        /* hidden attribute, not style.display: .tc-zero sets display:flex, which
+         * outranks the UA [hidden] rule and would leave it stuck on screen. */
+        if (z) z.hidden = empty ? false : !!data.total_threats;
+
+        if (trendChart) {
+            var series = empty ? [] : (data.trend_series || []);
+            trendChart.data.labels = empty ? []
+                : (data.trend_dates || []).map(shortDate);
+            trendChart.data.datasets = series.map(function (n) {
+                var c = TREND_COLORS[n] || '#94a3b8';
+                return { label: n, data: (data.trend_data || {})[n] || [],
+                         backgroundColor: c, borderColor: c,
+                         borderWidth: 0, borderRadius: 3 };
+            });
+            trendChart.update();
+            legend('trendLegend', series,
+                series.map(function (n) { return TREND_COLORS[n] || '#94a3b8'; }),
+                series.map(function (n) {
+                    return sum((data.trend_data || {})[n]); }));
+        }
+
+        if (sevChart) {
+            var bands = empty ? [] : (data.severity_bands || []);
+            sevChart.data.labels = empty ? []
+                : (data.severity_dates || []).map(shortDate);
+            sevChart.data.datasets = bands.map(function (b) {
+                var meta = BAND[b] || { label: b, color: '#94a3b8' };
+                return { label: meta.label,
+                         data: (data.severity_data || {})[b] || [],
+                         backgroundColor: meta.color, borderWidth: 0, borderRadius: 3 };
+            });
+            sevChart.update();
+            legend('sevLegend',
+                bands.map(function (b) { return (BAND[b] || {}).label || b; }),
+                bands.map(function (b) { return (BAND[b] || {}).color || '#94a3b8'; }),
+                bands.map(function (b) {
+                    return sum((data.severity_data || {})[b]); }));
+        }
+
+        renderTable(empty ? [] : (data.threat_timeline || []));
+        applyEmptyStates(data);
+
+        var g = document.getElementById('tcWindowGroup');
+        if (g) {
+            Array.prototype.forEach.call(g.querySelectorAll('a'), function (a) {
+                a.classList.toggle('btn-primary',
+                    a.getAttribute('data-tc-window') === data.window);
+            });
+        }
+        window._tcData = data;
+    }
+
+    document.addEventListener('click', function (e) {
+        var a = e.target && e.target.closest
+            ? e.target.closest('a[data-tc-window]') : null;
+        if (!a) return;
+        e.preventDefault();
+        var w = a.getAttribute('data-tc-window');
+        if (!w || (window._tcData && window._tcData.window === w)) return;
+
+        var snap = snapshotScroll();
+        fetch(FRAGMENT_URL + '?w=' + encodeURIComponent(w), {
+            headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        })
+        .then(function (r) {
+            if (r.status === 409) {
+                /* The window holds nothing. Carry the label through so the page
+                 * can still name the window, then apply() renders the empty
+                 * state instead of leaving the old window's threats on screen. */
+                return r.json().then(function (b) {
+                    return { __empty: true, window: w,
+                            window_label: b.window_label || '' };
+                });
+            }
+            if (!r.ok) throw new Error('fragment ' + r.status);
+            return r.json();
+        })
+        .then(function (data) {
+            if (!data) return;
+            apply(data);
+            restoreScroll(snap);
+            history.replaceState({ tc_window: w }, '',
+                                '/threat-console?w=' + encodeURIComponent(w));
+        })
+        .catch(function () { window.location.href = a.href; });
     });
 
-    // Custom FA icon legend for risk dist chart
-    const riskLegendEl = document.getElementById('riskDistLegend');
-    const riskLegendIcons = [
-        { label: 'Low (0-40)', icon: 'shield-alt', color: '#22c55e' },
-        { label: 'Medium (41-60)', icon: 'exclamation-triangle', color: '#f97316' },
-        { label: 'High (61-100)', icon: 'bolt', color: '#ef4444' }
-    ];
-    const riskTotals = Object.fromEntries(
-        [['Low (0-40)', riskData['0-40']], ['Medium (41-60)', riskData['41-60']], ['High (61-100)', riskData['61-100']]]
-            .map(([k, v]) => [k, v ? v.reduce((a, b) => a + b, 0) : 0])
-    );
-    if (riskLegendEl) {
-        riskLegendEl.innerHTML = riskLegendIcons.map(r => {
-            const t = riskTotals[r.label];
-            return `<span style="${t === 0 ? 'opacity:0.5' : ''}"><i class="fas fa-${r.icon}" style="color:${r.color};width:18px;text-align:center;margin-right:4px;"></i> ${r.label}: ${t} emails</span>`;
-        }).join('');
-    }
-}
-
-// Toast notification - matches flash message styling in base.html
-function showToast(message, type = 'info') {
-    // Map type to match flash message icons
-    const iconMap = {
-        'success': 'check-circle',
-        'danger': 'skull-crossbones',
-        'error': 'exclamation-triangle',
-        'warning': 'exclamation-triangle',
-        'info': 'info-circle'
-    };
-    
-    // Create toast element matching flash-alert styling
-    const toast = document.createElement('div');
-    const alertType = type === 'error' ? 'danger' : type;
-    toast.className = `flash-alert alert alert-${alertType} alert-dismissible fade show`;
-    toast.setAttribute('role', 'alert');
-    toast.style.cssText = 'position: fixed; top: 70px; right: 20px; z-index: 9999; min-width: 280px; max-width: 90vw; box-shadow: 0 4px 12px rgba(0,0,0,0.15);';
-    toast.innerHTML = `
-        <i class="fas fa-${iconMap[type] || 'info-circle'} me-2"></i>
-        <span class="flash-message-text">${message}</span>
-        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-    `;
-    
-    document.body.appendChild(toast);
-    
-    // Auto remove after 5 seconds (matches flash messages)
-    setTimeout(() => {
-        if (toast.parentNode) {
-            const bsAlert = new bootstrap.Alert(toast);
-            bsAlert.close();
-        }
-    }, 5000);
-}
-
-// Initialize on page load
-document.addEventListener('DOMContentLoaded', function() {
-    initCharts();
-});
+    document.addEventListener('DOMContentLoaded', function () {
+        var boot = {{ threat_data | tojson }};
+        buildTrend(boot);
+        buildSeverity(boot);
+        applyEmptyStates(boot);
+        window._tcData = boot;
+    });
+})();
 </script>
 {% endblock %}

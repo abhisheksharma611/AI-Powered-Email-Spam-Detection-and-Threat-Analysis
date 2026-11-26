@@ -18,7 +18,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from models.utils.preprocessing import preprocess_text, extract_engineered_features
 from models.predictor import Predictor
-from utils.gmail_client import prepare_for_model
+from utils.gmail_client import MODEL_INPUT_MAX_WORDS, prepare_for_model
 
 import warnings
 warnings.filterwarnings('ignore')
@@ -45,11 +45,14 @@ device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
 class EmailDataset(Dataset):
-    def __init__(self, texts, labels, tokenizer, max_len):
+    def __init__(self, texts, labels, tokenizer, max_len, senders=None):
         self.texts = texts
         self.labels = labels
         self.tokenizer = tokenizer
         self.max_len = max_len
+        # senders must match the trainer's, otherwise the holdout is scored on a
+        # string shape the model was never fitted to read.
+        self.senders = senders
 
     def __len__(self):
         return len(self.texts)
@@ -57,7 +60,8 @@ class EmailDataset(Dataset):
     def __getitem__(self, idx):
         # Same shaping the trainer applies, so the holdout is scored on the text
         # the model was fitted to read rather than on a raw CSV string.
-        text = prepare_for_model(str(self.texts[idx]), TRAIN_MAX_WORDS)
+        sender = self.senders[idx] if self.senders is not None else None
+        text = prepare_for_model(str(self.texts[idx]), TRAIN_MAX_WORDS, sender=sender)
         label = self.labels[idx]
         encoding = self.tokenizer(
             text, add_special_tokens=True, max_length=self.max_len,
@@ -136,7 +140,8 @@ def evaluate_roberta(df):
     # Create DataLoader
     dataset = EmailDataset(
         texts=df['text'].values, labels=y_true,
-        tokenizer=tokenizer, max_len=MAX_LEN
+        tokenizer=tokenizer, max_len=MAX_LEN,
+        senders=df['sender_email'].values if 'sender_email' in df.columns else None
     )
     loader = DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=False)
 
@@ -187,8 +192,30 @@ def evaluate_ensemble(df):
     print(f"  TF-IDF features: {len(vectorizer.vocabulary_):,}")
 
     # Process text
-    print("\nPreprocessing text...")
-    df['text_processed'] = df['text'].apply(preprocess_text)
+    #
+    # TRAIN/SERVE FIX: this path used to run preprocess_text() on the RAW CSV
+    # column, with no prepare_for_model() and no sender. The vectorizer was fit
+    # on prepare_for_model() output (ensemble_train.py:135-140) and app.py
+    # serves prepare_for_model() output (app.py:735, :775), so scoring raw text
+    # measured the branch on an input shape it never sees -- a train/serve skew,
+    # not a property of the model. The skew was worth 6.13 accuracy points and
+    # 21.13 points of Spam recall on the 2,055-row holdout: it reported 75
+    # Spam-as-Not-Spam errors where the deployed path makes 3.
+    #
+    # The cap is MODEL_INPUT_MAX_WORDS (200) rather than TRAIN_MAX_WORDS (150)
+    # because ensemble_train.py passes no cap and therefore fit the vectorizer
+    # on the 200-word default; using 150 here would score a second skew.
+    print("\nPreparing text (prepare_for_model, matching training and serving)...")
+    senders = (df['sender_email'].values if 'sender_email' in df.columns
+               else np.array([None] * len(df), dtype=object))
+    df['text_for_tfidf'] = [
+        prepare_for_model(str(raw), MODEL_INPUT_MAX_WORDS, sender=sender)
+        for raw, sender in zip(df['text'].values, senders)
+    ]
+    # Engineered features take the same prepared text, because
+    # predictor.py:197 extracts them from the strings app.py hands it, and
+    # app.py hands it prepared strings.
+    df['text_processed'] = df['text_for_tfidf'].apply(preprocess_text)
     df = df[df['text_processed'].str.len() > 0]
 
     y_true = label_encoder.transform(df['label'].values)
@@ -199,7 +226,7 @@ def evaluate_ensemble(df):
 
     # Engineered features
     print("Extracting engineered features...")
-    X_eng = extract_engineered_features(df['text'])
+    X_eng = extract_engineered_features(df['text_for_tfidf'])
 
     X_combined = hstack([X_tfidf, X_eng])
     print(f"  Total features: {X_combined.shape[1]:,}")
@@ -247,13 +274,22 @@ def evaluate_orchestrator(df):
     }
 
     y_true = df['label'].values
-    texts = df['text'].values
+    raw_texts = df['text'].values
+    senders = (df['sender_email'].values if 'sender_email' in df.columns
+               else np.array([None] * len(df), dtype=object))
     y_pred = []
 
     print(f"Running orchestrator on {len(df):,} samples...")
     eval_start = time.time()
 
-    for i, text in enumerate(texts):
+    for i, raw in enumerate(raw_texts):
+        # predict_single() consumes ALREADY-PREPARED text: it does not call
+        # prepare_for_model itself. app.py prepares first (app.py:735, :775)
+        # and passes the result, so this harness must do the same. Passing
+        # the raw column instead scores the deployed path on an input shape it
+        # never sees in production -- no sender, no truncation, no masking --
+        # which is a train/serve skew, not a property of the system.
+        text = prepare_for_model(str(raw), TRAIN_MAX_WORDS, sender=senders[i])
         result = predictor.predict_single(text)
         pred_cat = result['category']
         y_pred.append(cat_to_label.get(pred_cat, -1))

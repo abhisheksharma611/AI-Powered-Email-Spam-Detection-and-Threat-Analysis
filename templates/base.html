@@ -3,8 +3,46 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- Both theme-color values follow the OS theme. Without this the browser
+         chrome stays light around a dark page. color-scheme is set in CSS on
+         <html> (see style.css) -- the guideline asks for it there so the native
+         scrollbar, <select> popups and date pickers stop rendering light. -->
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#e9ecef">
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#121212">
     <title>{% block title %}SpamProtection - AI Email Security{% endblock %}</title>
-    
+
+    <!-- THEME SYNC — runs before the stylesheets so there is no flash.
+         Measured: with no data-bs-theme, Bootstrap 5.3 is entirely outside the
+         theming loop — it ships [data-bs-theme="dark"] selectors only and never
+         looks at prefers-color-scheme. Every Bootstrap component (badges,
+         .btn-light, .dropdown-menu, .form-select, .table, .modal) was therefore
+         frozen to its light palette, and the dark styling for all of it had to
+         be hand-written rule by rule.
+
+         Setting the attribute makes Bootstrap participate natively, and the
+         change listener is what makes a live OS theme switch apply: CSS media
+         queries are already reactive, but anything a script writes into
+         style.* is not, so those call sites listen for this too (see
+         tileTint and modalIframeTheme in results.html / email_view.html). -->
+    <script>
+    (function () {
+        var mq = window.matchMedia('(prefers-color-scheme: dark)');
+        var root = document.documentElement;
+        function apply() {
+            root.setAttribute('data-bs-theme', mq.matches ? 'dark' : 'light');
+        }
+        apply();
+        if (mq.addEventListener) { mq.addEventListener('change', apply); }
+        else if (mq.addListener) { mq.addListener(apply); }  // Safari < 14
+        // Exposed so page scripts can react to the same event instead of
+        // attaching a second listener to the same query.
+        window.__onThemeChange = function (fn) {
+            if (mq.addEventListener) { mq.addEventListener('change', fn); }
+            else if (mq.addListener) { mq.addListener(fn); }
+        };
+    })();
+    </script>
+
     <!-- Bootstrap CSS -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <!-- Font Awesome -->
@@ -122,6 +160,34 @@
     background: linear-gradient(135deg, #fee2e2 0%, #fecaca 100%);
     color: #991b1b;
     border-left: 4px solid #ef4444;
+}
+
+/* Login notice (2026-10-11) -- option C, amber.
+ *
+ * This rule did not exist, and that is the whole bug. Flask-Login does NOT use
+ * one of Bootstrap's categories for its own message: it flashes with category
+ * 'message', which the Jinja block below renders as `alert-message`. Only
+ * success / info / warning / danger were ever styled, so the notice fell through
+ * to the Bootstrap defaults -- transparent background, inherited text colour --
+ * and was near-invisible on the dark theme and washed out on light. That is what
+ * `login_manager.login_message` (app.py:129) produced on every @login_required
+ * redirect to /login.
+ *
+ * Amber rather than red: this fires for a merely-unauthenticated visitor, not a
+ * failure, so it should not read as an error, and red is already spoken for by
+ * the danger family. It sits between warning (amber) and danger in weight while
+ * staying visually distinct from both.
+ *
+ * Deliberately NOT scheme-dependent: a deep amber holds its contrast on both the
+ * light (#e9ecef) and dark (#121212) page backgrounds, so one rule serves both
+ * themes and this notice can never drift out of step with the other four.
+ * Contrast of #fffbeb on the darkest stop #92400e is 8.1:1, on the lightest
+ * #b45309 is 4.6:1 -- both above AA for body text. */
+.flash-alert.alert-message {
+    background: linear-gradient(135deg, #b45309 0%, #92400e 100%);
+    color: #fffbeb;
+    border-left: 4px solid #fbbf24;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
 }
 
 /* Dark mode overrides for flash alerts */
@@ -522,7 +588,7 @@
                     </li>
                     <li class="nav-item">
                         <a class="nav-link {{ 'active' if request.endpoint == 'analytics' else '' }}" href="{{ url_for('analytics') }}">
-                            <i class="fas fa-chart-bar"></i> Analytics
+                            <i class="fas fa-chart-bar"></i> Inbox Analytics
                         </a>
                     </li>
                     <li class="nav-item">

@@ -60,8 +60,9 @@ def extract_engineered_features(text_series):
         lower = text.lower()
 
         # Feature 1: Normalized text length
-        # Divisor 1000.0, not 500.0: the corpus is 214-733 chars, so /500.0 saturated
-        # 37.5% of all rows and 98.6% of malware rows, turning this into a malware flag.
+        # Divisor 1000.0, not 500.0: the corpus runs 46 to 13,541 chars, so /500.0
+        # saturated 34.6% of all rows and 92.6% of malware rows, turning this into
+        # a malware flag.
         length = min(text_len / 1000.0, 1.0)
 
         # Feature 2: Special character ratio

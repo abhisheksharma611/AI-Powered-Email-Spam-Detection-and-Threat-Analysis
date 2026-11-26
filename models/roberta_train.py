@@ -36,6 +36,20 @@ DATASET_PATH = 'models/final_training_dataset.csv'
 SPLIT_MANIFEST_PATH = 'models/split_manifest.csv'
 MODEL_SAVE_PATH = 'models/best_roberta_model.pth'
 MODEL_NAME = 'roberta-base'
+
+# The HuggingFace cache holds roberta-base only PARTIALLY: the snapshot contains
+# config.json and model.safetensors but no tokenizer files. The tokenizer files
+# live in models/tokenizer_cache instead, written there by roberta_model.py.
+#
+# So a single from_pretrained(MODEL_NAME) cannot satisfy both loads:
+#   * tokenizer from 'roberta-base' -> OSError, the tokenizer is not cached
+#   * model from tokenizer_cache    -> OSError, that dir has no config.json
+# Measured both ways before writing this, rather than assuming.
+#
+# Fix: load the tokenizer from the local cache and the model from the HF
+# snapshot, which is where each half actually is. No network access either way.
+_LOCAL_DIR = os.path.dirname(os.path.abspath(__file__))
+TOKENIZER_PATH = os.path.join(_LOCAL_DIR, 'tokenizer_cache')
 # 320 tokens, not 256. The corpus maximum is 137 words = 160 tokens, so 256 was
 # already far above what training needs -- but TRAIN_MAX_WORDS=150 admits rows up
 # to ~211 tokens at p99 and 261 in the worst measured case (a row dense with
@@ -105,11 +119,15 @@ class EmailDataset(Dataset):
     row is only 65 tokens. Measured on the RTX 3050 that cost 4.12 steps/s versus
     7.67 steps/s with dynamic padding, and 3.11 GB of VRAM versus 2.53 GB.
     """
-    def __init__(self, texts, labels, tokenizer, max_len):
+    def __init__(self, texts, labels, tokenizer, max_len, senders=None):
         self.texts = texts
         self.labels = labels
         self.tokenizer = tokenizer
         self.max_len = max_len
+        # Per-row sender, so the model can learn that a known domain carrying a
+        # hostile body is still hostile. Optional so the constructor stays usable
+        # by callers that do not have senders; they simply train the old shape.
+        self.senders = senders
 
     def __len__(self):
         return len(self.texts)
@@ -129,7 +147,8 @@ class EmailDataset(Dataset):
         # this is a correctness fix rather than a scoring one. It matters for
         # every future row, and it matters for the words that follow a footer in
         # real mail.
-        text = prepare_for_model(str(self.texts[idx]), TRAIN_MAX_WORDS)
+        sender = self.senders[idx] if self.senders is not None else None
+        text = prepare_for_model(str(self.texts[idx]), TRAIN_MAX_WORDS, sender=sender)
         label = self.labels[idx]
         encoding = self.tokenizer(
             text, add_special_tokens=True, max_length=self.max_len,
@@ -201,8 +220,20 @@ def load_and_split():
                 f"  ERROR: manifest has {len(man)} rows but dataset has {len(df)}. "
                 f"Regenerate the manifest before training."
             )
+        # Join on BOTH columns. Text alone is not unique: the spoof-augmentation
+        # rows deliberately reuse an existing body verbatim under a different
+        # sender, because a spoof written in another register would be learnable
+        # as "the spoof shape" rather than teaching that a trusted address with a
+        # hostile body is hostile. validate='one_to_one' then still holds, on the
+        # key that actually identifies a row.
+        if 'sender_email' not in df.columns or 'sender_email' not in man.columns:
+            raise SystemExit(
+                "  ERROR: dataset and manifest must both carry sender_email.\n"
+                "  Text alone is not a unique key -- regenerate the manifest."
+            )
         df = df.merge(
-            man[['text', 'split']], on='text', how='left', validate='one_to_one'
+            man[['text', 'sender_email', 'split']],
+            on=['text', 'sender_email'], how='left', validate='one_to_one'
         )
         if df['split'].isna().any():
             raise SystemExit("  ERROR: some dataset rows are missing from the manifest.")
@@ -243,13 +274,23 @@ def load_and_split():
 
 def create_dataloaders(train_df, val_df, tokenizer):
     print("\n[2/7] Creating dataloaders...")
+    # senders come from the sender_email column when the dataset has one. The
+    # column is optional so an older CSV still trains, it just loses the field.
+    train_senders = train_df['sender_email'].values if 'sender_email' in train_df.columns else None
+    val_senders = val_df['sender_email'].values if 'sender_email' in val_df.columns else None
+    if train_senders is None:
+        print("  WARNING: no sender_email column -- training without sender awareness")
+    else:
+        missing = sum(1 for s in train_senders if not s or '@' not in str(s))
+        print("  sender column present, %d/%d train rows carry a usable address"
+              % (len(train_senders) - missing, len(train_senders)))
     train_dataset = EmailDataset(
         texts=train_df['text'].values, labels=train_df['label'].values,
-        tokenizer=tokenizer, max_len=MAX_LEN
+        tokenizer=tokenizer, max_len=MAX_LEN, senders=train_senders
     )
     val_dataset = EmailDataset(
         texts=val_df['text'].values, labels=val_df['label'].values,
-        tokenizer=tokenizer, max_len=MAX_LEN
+        tokenizer=tokenizer, max_len=MAX_LEN, senders=val_senders
     )
     # drop_last=True: train_epoch() only steps the optimizer on
     # (batch_idx + 1) % GRADIENT_ACCUMULATION_STEPS == 0, so with 819 batches and
@@ -448,8 +489,12 @@ def main():
 
     # Tokenizer
     print("\n[3/7] Loading tokenizer...")
-    tokenizer = RobertaTokenizer.from_pretrained(MODEL_NAME, local_files_only=True)
-    print("  Done")
+    # Tokenizer from the local cache: the HF snapshot has the model config and
+    # weights but not vocab.json/merges.txt, so from_pretrained(MODEL_NAME)
+    # raises OSError here. See TOKENIZER_PATH above.
+    tokenizer = RobertaTokenizer.from_pretrained(TOKENIZER_PATH,
+                                                 local_files_only=True)
+    print("  Done (%s)" % TOKENIZER_PATH)
 
     # Dataloaders
     train_loader, val_loader = create_dataloaders(train_df, val_df, tokenizer)

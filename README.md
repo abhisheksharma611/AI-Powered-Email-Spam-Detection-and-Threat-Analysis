@@ -77,7 +77,7 @@ Screenshots live as PNGs under `docs/screenshots/`. App icons:
 | 🎣 Phishing | dark red | Credential-theft attempt |
 | 🦠 Malware | purple | Malicious payload suspected |
 
-Risk pills: 🟢 Low (0-40), ⚠️ Medium (41-60), 🔴 High (61-100).
+Risk pills: 🟢 Low (0–40), ⚠️ Medium (41–69), 🔴 High (70–100).
 Icons come from Font Awesome (CDN) plus the emoji above; charts from Chart.js.
 
 ## 🏗️ Architecture
@@ -86,8 +86,8 @@ Icons come from Font Awesome (CDN) plus the emoji above; charts from Chart.js.
 Browser (Jinja pages + vanilla JS + Chart.js)
   │  Flask routes (app.py, auth guard -> rate limit -> service call)
   ├── utils/auth.py          Google OAuth 2.0 (Authlib, offline + consent, nonce)
-  ├── utils/gmail_client.py  Gmail API readonly (ID list -> batch get ×20 -> parse)
-  ├── models/predictor.py    0.90 × RoBERTa + 0.10 × Ensemble per batch of 10
+  ├── utils/gmail_client.py  Gmail API readonly (ID list -> batch get ×50 -> parse)
+  ├── models/predictor.py    0.90 × RoBERTa + 0.10 × Ensemble fused
   ├── utils/helpers.py       urgency + sender reputation + learned keywords
   │                          + risk breakdown + 30-40 word summary
   ├── utils/ai_explanation.py  optional local Ollama summary (gemma2:2b, silent skip)
@@ -102,7 +102,7 @@ thread call the same `_process_single_email`, so both give identical verdicts.
 
 ```text
 Login with Google -> Dashboard -> Scan inbox
-  -> Gmail API fetches latest 50 (batches of 20, 429-aware retry)
+  -> Gmail API fetches latest 50 (batches of 50, 429-aware retry)
   -> 0.90 × RoBERTa + 0.10 × Ensemble votes per message
   -> risk + urgency + sender reputation layered on top
   -> Results table -> open any mail for the full breakdown
@@ -118,7 +118,7 @@ plus four that are easy to miss:
 | `/` | 🏠 Landing page (redirects to dashboard when logged in) |
 | `/login` | 🔑 Google sign-in page |
 | `/auth/<provider>` | Starts the OAuth flow (currently only `google` is wired) |
-| `/callback/<provider>` | OAuth callback, stores session, saves encrypted refresh token |
+| `/callback/<provider>` | OAuth callback — stores session; refresh token is stored in **plaintext** in `emails.db` (see Security Model) |
 | `/logout` | 👋 Clears session, time-aware goodbye message |
 | `/dashboard` | 📊 Greeting, clock, scan-period picker, last-scan banner, recent mail |
 | `/analyze_emails` | 📥 Synchronous Gmail scan (rate-limited 10/min) |
@@ -227,6 +227,10 @@ recipe is in [Training](#-training-exact-recipe) below.
 flask db upgrade
 ```
 
+Note: as of 2026-11-14 this command fails on a fresh clone — one migration file
+(`fix_updated_at_trigger.py`) is untracked; see Testing & CI above. A local
+checkout with the file present works fine.
+
 **6️⃣ Run** — pick one:
 
 ```powershell
@@ -268,8 +272,14 @@ own machine at `localhost:11434`. It is not Nemotron and it is not an NVIDIA
 API — nothing is sent to a cloud provider. A commented-out NVIDIA NIM block also
 sits in `utils/ai_explanation.py`; it is inactive and reads no credentials.
 
-Database is SQLite (`emails.db`, auto-created). Sessions are server-side
-filesystem cache — OAuth tokens never sit in browser cookies. Behind a
+Database is SQLite (`emails.db`, auto-created). **Known security caveat (verified
+2026-11-14):** the app uses Flask's default client-side signed session cookie.
+It stores the full OAuth token dict — access token, refresh token, and your
+Google `client_secret` — in that cookie, signed but readable by the browser.
+The `SESSION_TYPE = 'filesystem'` setting in `config.py` is dead config (Flask-Session
+is not installed), and the refresh token is also stored **in plaintext** in the
+`oauth_store` table. Do not run this for multiple users until both are fixed.
+Behind a
 proxy, the app respects `X-Forwarded-Proto`/`X-Forwarded-Host` so the OAuth
 redirect stays https-correct.
 
@@ -292,15 +302,16 @@ one-line change and stays on the to-do list.
 
 ### 🏋️ Training (exact recipe)
 
-- **Split:** stratified 80/10/10, seed 42. `test_set.csv` is a frozen holdout, eval-only, never trained on.
+- **Split:** group-aware manifest pinning primary (`models/split_manifest.csv`); stratified 80/10/10 seed 42 is the fallback path. `test_set.csv` is a frozen holdout, eval-only, never trained on.
 - **RoBERTa** (`models/roberta_train.py`): `roberta-base`, batch 8 ×
-  grad-accum 2 (effective 16), `MAX_LEN=320`, AdamW LR 2e-5, 6 epochs, early stop
-  (patience 2) on **macro-F1** to protect the small malware class,
+  grad-accum 2 (effective 16), `MAX_LEN=320`, AdamW LR 2e-5, 12 epochs, early stop
+  (patience 3) on **macro-F1** to protect the small malware class,
   class-weighted loss, FP16 on CUDA.
 - **Ensemble** (`models/ensemble_train.py`): TF-IDF 20k (1–2gram,
-  sublinear, min_df 2, max_df 0.95) on cleaned text plus 6 engineered
-  signals from raw text (length, special-char ratio, caps ratio, URL flag,
-  phone flag, urgency-word score) → one fit each of MultinomialNB,
+  sublinear, min_df 2, max_df 0.95) on cleaned text plus 10 engineered
+  engineered signals from raw text (see `models/utils/preprocessing.py` — length,
+  caps ratio, special-char ratio, URL flag, phone flag, urgency-word score, and
+  4 marker features) → one fit each of MultinomialNB,
   balanced LogisticRegression, balanced RandomForest, GradientBoosting,
   MLP (128×64), combined as soft-voting.
 - **Eval:** `python models/evaluate.py --model both` prints accuracy,
@@ -312,7 +323,8 @@ one-line change and stays on the to-do list.
 
 **The dataset is not committed to this repository.** The CSVs are excluded via
 `.gitignore` — clone the repo and the app runs fine, because model weights come
-from the Release and the data is training-only.
+from the Release and the data is training-only. (`split_manifest.csv` is
+untracked but is NOT covered by `.gitignore`.)
 
 To retrain, rebuild it from the public sources listed in
 `models/roberta_train.py` (needs your own `KAGGLE_USERNAME` / `KAGGLE_KEY`).
@@ -329,13 +341,13 @@ Frozen: evaluation only, never trained on.
 
 `models/split_manifest.csv` (10,287 lines incl. header) pins all 10,286 rows to
 train (7,203) / validation (1,028) / test (2,055) groups, 0 straddling groups,
-and lives next to the dataset on disk — but is not committed either.
+and lives next to the dataset on disk — untracked, though not `.gitignore`d.
 
 ## 🧮 Scoring Engine (exactly as coded)
 
 **Base risk** by category: legitimate 5, newsletter 10, promotion 30,
 spam 50, phishing 80, malware 85 — scaled by model confidence, halved
-below 25% confidence, clamped 0–100. Level: High ≥ 61, Medium ≥ 41,
+below 25% confidence, clamped 0-100. Level: High ≥ 70, Medium ≥ 41,
 else Low.
 
 **Urgency** (independent of malice): immediate-pressure words
@@ -347,11 +359,11 @@ so launch announcements don't read as attacks.
 
 **Sender reputation:** per-sender counters (phishing ×4, malware ×4,
 spam ×2, high-urgency ×1) decayed monthly toward half weight, normalized
-against mail volume. Medium history adds +10, High adds +20 to new mail;
-under 3 mails seen, always Low.
+against mail volume. Medium history adds +10, High adds +20 to new mail; a sender reads Low until it
+has 10+ seen mails with at least 2 flagged hits.
 
 **Learned keywords:** terms extracted from phishing/malware mail at
-≥80% confidence (stopwords and short tokens filtered, weight grows with
+≥95% confidence (stopwords and short tokens filtered, weight grows with
 frequency, capped at 20 total boost). Only high-confidence verdicts teach,
 so one misclassification can't poison the memory.
 
@@ -361,7 +373,7 @@ matched keywords, detection flags) and a 30–40 word plain-language
 
 ## 📬 Gmail Integration Notes
 
-- Lists message IDs first, then fetches bodies in batches of 20 with a
+- Lists message IDs first, then fetches bodies in batches of 50 with a
   short pause between batches; Gmail `429`s requeue with exponential
   backoff (up to 3 rounds) instead of failing the scan.
 - HTML bodies convert to text for the model; the full email view keeps
@@ -369,15 +381,20 @@ matched keywords, detection flags) and a 30–40 word plain-language
   `javascript:` URLs stripped).
 - Dates parse from RFC 2822 headers to UTC; analytics buckets by day.
 - Expired/invalid grants surface a clean "login again" prompt, never a
-  traceback. Refresh tokens are topped up from encrypted storage when
-  Google omits them on re-login.
+  traceback. Refresh tokens are topped up from the plaintext `oauth_store` row
+  when Google omits them on re-login.
 
 ## 🔒 Security Model
 
-- Server-side sessions; OAuth tokens never in cookies. Refresh token kept
-  server-side and reused across logins.
-- Security headers on every response: `nosniff`, `DENY` framing, strict
-  Content-Security-Policy, `Referrer-Policy`.
+- ⚠️ **Session reality (verified 2026-11-14):** Flask's default client-side signed
+  cookie carries the whole OAuth token dict (access/refresh tokens + Google
+  `client_secret`). The same refresh token is stored in plaintext in
+  `oauth_store`. Flask-Session is not wired; `SESSION_TYPE` in `config.py` is
+  dead. "Server-side sessions / encrypted store" claims that used to be written
+  here were false and have been removed.
+- Security headers on every response: `nosniff`, `DENY` framing, a
+  Content-Security-Policy that still allows `unsafe-inline`/`unsafe-eval`
+  (so it does **not** block injected inline scripts), `Referrer-Policy`.
 - Per-user data isolation on every query (`user_email` scope); task ids
   checked against the session owner.
 - `bleach` sanitization on every rendered email body; `escape()` on the
@@ -394,17 +411,28 @@ category, is_spam, risk, confidence; urgency; breakdown JSON + summary),
 `SenderReputation` (per-sender counters, score, level),
 `LearnedKeyword` (keyword, category, frequency, weight),
 `OAuthStore` (per-user refresh token), and `ScanSession` (per-scan metadata,
-`scan_id` on Email). Eight Alembic revisions in `migrations/versions/`,
-single head — `flask db upgrade` builds everything from empty.
+`scan_id` on Email). Five SQLAlchemy tables (Email, SenderReputation,
+LearnedKeyword, OAuthStore, ScanSession). Eight Alembic revisions in
+`migrations/versions/` — but note the fresh-clone caveat in Testing & CI: one
+revision (`fix_updated_at_trigger.py`) is untracked, so `flask db upgrade`
+does **not** build everything from empty on a clean clone today.
 
 ## 🧪 Testing & CI
 
-`.github/workflows/ci.yml` compiles all webapp sources and smoke-runs the
-migration chain on every push/PR — no deploy step. Model quality is
-checked by `models/evaluate.py`, not by CI (weights are release assets).
+`.github/workflows/ci.yml` compiles `app.py config.py models utils` on every
+push/PR — it runs **zero tests**, and its only DB step is `flask db upgrade || true`,
+which cannot fail. It is not a quality gate. Worse: a fresh clone **cannot** run
+`flask db upgrade` — `migrations/versions/fix_updated_at_trigger.py` is untracked
+(excluded by `.gitignore`'s `fix_*.py` rule), so the chain breaks at
+`sender_counts_notnull`. The migration claim that used to appear here was wrong.
 
-This repo does not ship an automated app-runtime test suite; the quality
-gate is manual verification of `evaluate.py` output plus a real inbox scan.
+This repo therefore does not ship an automated app-runtime test suite in CI; the
+quality gate is `python models/evaluate.py --model both` plus manual review. The
+anti-regression unit tests live under `Phase 3 Report/tests/` (untracked working
+tree): 123 tests collected (70+27+26); the count is real, but the suite is not
+wired into CI and `test_web.py` imports `app`, binding whatever `DATABASE_URL`
+resolves to (default the live `emails.db`) — set `DATABASE_URL` to a scratch copy
+before running it.
 
 ## 📁 Folder Structure
 
@@ -464,9 +492,10 @@ AI-Powered-Email-Spam-Detection-and-Threat-Analysis/
 └── .env.example / .gitignore
 ```
 
-Media formats in repo: **PNG** (screenshots, logo), **ICO** (favicon).
-No JPGs ship — report-only JPGs stay out via `.gitignore`. Category/risk
-icons are Font Awesome classes + emoji (see legend above), not image files.
+Media formats in repo: **PNG** (screenshots, logo), **ICO** (favicon), plus
+tracked demo assets `docs/demo.mp4` (8.3 MB) and `docs/demo-poster.jpg` — the
+old "no JPGs ship" claim was false. Category/risk icons are Font Awesome
+classes + emoji (see legend above), not image files.
 
 </details>
 
@@ -476,25 +505,44 @@ icons are Font Awesome classes + emoji (see legend above), not image files.
 |---|---|
 | `/api/analyze_text` returns 503 | 🧠 `models/` weights missing — do Setup step 4. |
 | Google `redirect_uri_mismatch` | 🔑 Redirect URI in Cloud Console must match exactly, including scheme/host/port. |
-| `flask db upgrade` fails with multiple heads | 🛢️ Pull latest; the chain is single-head since the open-source commit — check `flask db current` first. |
+| `flask db upgrade` aborts on a fresh clone | 🛢️ One revision (`fix_updated_at_trigger.py`) is not tracked — `.gitignore`'s `fix_*.py` rule eats it. Restore it (or exempt it in `.gitignore`), then `flask db heads` must show a single head. |
 | Port 5000 busy | 🔌 `python app.py` takes `PORT` env, or stop the other server. |
 | Scan returns nothing | 📭 Empty inbox or revoked token — re-login; check terminal for Gmail 429 backoff lines. |
-| Immediate crash at `import torch` | 🐍 Check with `python -c "import torch"`. On locked-down Windows machines the pinned CUDA wheel may be blocked by policy — ask your admin before changing pins. |
+| Immediate crash at `import torch` | 🐍 Check with `python -c "import torch"`. On locked-down Windows machines the pinned CUDA wheel may be blocked by policy — re-verified blocked (WinError 4551, `c10_cuda.dll`) on 2026-11-14; the app cannot start until the policy is fixed. Ask your admin before changing pins. |
 | `ModuleNotFoundError` | 🐍 venv not activated or `pip install -r requirements.txt` skipped. |
 
 ## ⚠️ Honest Limitations
 
 - **Inbox false-positive bug.** A live inbox in testing had 45 emails (all
   newsletters, promotions, or legitimate mail) mislabelled as
-  `phishing`/`malware`/`spam`. The targeted fix is in progress. Do not
-  treat this deployment as a production-quality threat filter yet.
-- CPU inference runs ~200–500 ms per mail. Trend windows are 7 days.
+  `phishing`/`malware`/`spam`. The targeted fix is **implemented but not
+  verified** — none of the Phase 7 gates (45-email recheck, `paypal.com` spoof
+  test, `google.com` macro test, holdout true-positive rate, over-block count,
+  sender-usage check) has stored evidence. Do not treat this deployment as a
+  production-quality threat filter yet.
+- **The 0.90 RoBERTa / 0.10 ensemble fusion is measured-inert.** On the
+  2,055-row holdout the blend changed **0 of 2,055** predictions (branches
+  disagreed on 61 of them; stored in `Phase 3 Report/measured_results.py`).
+  It changes the confidence number, never the winner. Kept per explicit user
+  decision — not because it helps.
+- **Measured holdout (stored, 2026-10-10 model):** RoBERTa 98.00%, fused
+  97.96% (**0.77 pt below the Phase 0 baseline of 98.73%**), ensemble 97.47%.
+  Not reconciled. Trend windows are 7 days.
 - Urgency heuristics over-fire on `noreply@` senders.
 - The in-process rate limiter and task store mean single-worker runs only.
-  No auto-delete or label writes — triage advice, not enforcement.
+  No auto-delete or label writes — triage advice, not enforcement. (Behind a
+  proxy the limiter buckets on the proxy's IP, since `X-Forwarded-For` is not
+  allowlisted.)
 - `models/roberta_model.py` defaults to `max_len=384` while training and
   evaluation used `320`; inference is consistent within itself either way, but
   the two paths are not bitwise-identical in truncation.
+- CPU inference latency was not measured; the GPU-host figures stored in
+  `Phase 3 Report/measured_results.py` are ≈ 9 ms (RoBERTa) / ≈ 17 ms (fused)
+  per mail.
+
+- `torch` cannot be imported on the maintainer's machine as of 2026-11-14
+  (Windows Application Control policy, `WinError 4551`); the app does not
+  start. See Troubleshooting.
 - Model quality numbers intentionally absent here: run
   `python models/evaluate.py --model both` on your own checkpoint.
 

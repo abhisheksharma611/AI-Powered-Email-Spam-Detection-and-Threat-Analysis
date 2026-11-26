@@ -1,0 +1,44 @@
+{# Consent-gated mailbox actions for one email. Nothing is auto-executed.
+   Context: email_id, subject, sender, write_access, audit_rows. #}
+<div class="action-panel" data-email-id="{{ email_id }}">
+  <div class="action-panel-title">Mailbox actions</div>
+  <p class="action-intro">Actions require your explicit consent. Nothing runs automatically.</p>
+
+  {% if not write_access %}
+    <div class="action-empty">Write access required. Reconnect Gmail with modify scope to enable actions.</div>
+    <button type="button" class="action-retry" data-action="reconnect">Reconnect Gmail</button>
+  {% else %}
+    <div class="action-review" hidden data-review></div>
+    <div class="action-confirm" hidden data-confirm>
+      <label>Type DELETE to schedule deletion 24 hours from now
+        <input type="text" data-confirm-input autocomplete="off">
+      </label>
+    </div>
+    <div class="action-buttons">
+      <button type="button" class="action-btn" data-action="label" data-target="THREAT">Label as threat</button>
+      <button type="button" class="action-btn" data-action="quarantine" data-target="INBOX">Quarantine</button>
+      <button type="button" class="action-btn" data-action="block_sender" data-target="{{ sender|e }}">Block sender</button>
+      <button type="button" class="action-btn action-danger" data-action="delete" data-target="{{ email_id }}">Delete (24h delay)</button>
+    </div>
+  {% endif %}
+
+  <div class="action-audit">
+    <div class="action-panel-title">Action history</div>
+    {% if audit_rows %}
+      <ul class="action-history">
+      {% for row in audit_rows %}
+        <li>
+          <span class="action-history-name">{{ row.action }}</span>
+          <span class="action-history-status">{{ row.status }}</span>
+          {% if row.reason %}<span class="action-history-reason">{{ row.reason }}</span>{% endif %}
+          {% if row.undo_state == 'active' and row.undo_token %}
+            <button type="button" class="action-undo" data-undo-token="{{ row.undo_token }}">Undo</button>
+          {% endif %}
+        </li>
+      {% endfor %}
+      </ul>
+    {% else %}
+      <p class="action-empty">No actions yet.</p>
+    {% endif %}
+  </div>
+</div>
