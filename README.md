@@ -292,7 +292,7 @@ one-line change and stays on the to-do list.
 
 ### 🏋️ Training (exact recipe)
 
-- **Split:** stratified 80/10/10, seed 42. `test_set.csv` is a frozen holdout, eval-only, never trained on.
+- **Split:** pinned group-aware manifest with 7,203 train / 1,028 validation / 2,055 test rows and zero near-duplicate groups crossing splits. Training code uses seed 42; `test_set.csv` is frozen and evaluation-only.
 - **RoBERTa** (`models/roberta_train.py`): `roberta-base`, batch 8 ×
   grad-accum 2 (effective 16), `MAX_LEN=320`, AdamW LR 2e-5, 6 epochs, early stop
   (patience 2) on **macro-F1** to protect the small malware class,
@@ -304,27 +304,58 @@ one-line change and stays on the to-do list.
   balanced LogisticRegression, balanced RandomForest, GradientBoosting,
   MLP (128×64), combined as soft-voting.
 - **Eval:** `python models/evaluate.py --model both` prints accuracy,
-  macro/weighted precision/recall/F1, confusion matrix, and per-sample
-  latency for each model plus the 90/10 blend. Run it before claiming any
-  number — this README cites no accuracy the repo hasn't measured.
+  macro/weighted precision/recall/F1, confusion matrices, per-class results and
+  latency. `python models/evaluate.py --orchestrator` scores the deployed
+  90% RoBERTa + 10% ensemble predictor. The production batch-path measurements
+  below also assert that every prediction used both branches.
 
-### Measured results
+### Measured results — 27 Nov 2026
 
-The ensemble was scored on the held-out test set (2,055 emails, 20% of the
-10,286-row dataset, never used for training or validation):
+Measured locally on the frozen **2,055-email holdout** from the 10,286-row
+corpus. The production path used `prepare_for_model()` with its 200-word cap,
+the deployed ONNX RoBERTa model through DirectML, `Predictor.predict_batch()`,
+and the serve-time body guard. All **2,055 / 2,055** combined predictions
+reported `model_source = roberta+ensemble`; none silently fell back to one
+branch.
 
-| Model | Accuracy | Macro F1 |
+| Path | Accuracy | Macro F1 | Weighted F1 | Avg inference |
+| --- | --- | --- | --- | --- |
+| **Default 90% RoBERTa + 10% ensemble** | **97.96%** | **97.84%** | **97.96%** | **14.52 ms/email** |
+| RoBERTa ONNX only | 98.00% | 97.90% | 98.01% | 14.56 ms/email |
+| 5-model scikit-learn ensemble only | 97.47% | 97.29% | 97.47% | 0.37 ms/email |
+
+The blend did **not** outperform RoBERTa-only on this holdout. The branches
+disagreed on 58 emails; the full predictor changed one verdict relative to
+RoBERTa-only, and the body guard fired once. The separate PyTorch checkpoint
+evaluation also measured 98.00% accuracy, so the exported serving model
+reproduced the checkpoint's classifications.
+
+Combined-predictor per-class F1:
+
+| Class | F1 | Support |
 | --- | --- | --- |
-| 5-model scikit-learn ensemble | **97.32%** | 97.15% |
+| Spam | 98.20% | 478 |
+| Not Spam | 98.48% | 426 |
+| Promotion | 98.02% | 355 |
+| Malware | 99.05% | 211 |
+| Newsletter | 97.75% | 378 |
+| Phishing | 95.55% | 207 |
 
-Per-class F1 runs from 93.7% (phishing) to 98.8% (malware). Reproduce it with
-`python models/eval_ensemble_only.py`, which loads the saved vectoriser and
-ensemble and scores `models/test_set.csv` without touching the transformer.
+Combined-predictor confusion matrix (rows = actual, columns = predicted):
 
-The RoBERTa transformer reaches about 95% on the same split, as reported in the
-project report. It is not measured here because `models/evaluate.py` needs
-torch, which this machine's application control policy blocks; the ensemble
-path above needs only scikit-learn.
+| Actual \ Predicted | Spam | Not Spam | Promotion | Malware | Newsletter | Phishing |
+| --- | --- | --- | --- | --- | --- | --- |
+| Spam | 464 | 0 | 1 | 0 | 0 | 13 |
+| Not Spam | 0 | 422 | 0 | 0 | 3 | 1 |
+| Promotion | 0 | 4 | 346 | 0 | 5 | 0 |
+| Malware | 1 | 0 | 0 | 208 | 0 | 2 |
+| Newsletter | 0 | 5 | 4 | 0 | 369 | 0 |
+| Phishing | 2 | 0 | 0 | 1 | 0 | 204 |
+
+Latency excludes one-time model loading (2.94 s) and input preparation
+(0.03 ms/email). Combined batch throughput was 68.8 emails/s on this machine;
+the PyTorch CPU checkpoint evaluator averaged 205.07 ms/email. These are
+holdout measurements, not a claim about live-inbox precision.
 
 ## 🗃️ Dataset
 
@@ -459,8 +490,8 @@ AI-Powered-Email-Spam-Detection-and-Threat-Analysis/
 │   ├── roberta_model.py              # loader + batched inference
 │   ├── roberta_train.py / ensemble_train.py / evaluate.py
 │   ├── utils/preprocessing.py        # shared train/serve text features
-│   ├── final_training_dataset.csv    # 10,286 rows, sender_email included
-│   └── test_set.csv                  # 2,055 rows, frozen holdout
+│   ├── final_training_dataset.csv    # local only: 10,286 rows, sender_email included
+│   └── test_set.csv                  # local only: 2,055 rows, frozen holdout
 ├── static/
 │   ├── css/style.css                 # custom theme
 │   ├── img/logo.png                  # navbar + login artwork (37,653 B)
@@ -506,15 +537,15 @@ icons are Font Awesome classes + emoji (see legend above), not image files.
   newsletters, promotions, or legitimate mail) mislabelled as
   `phishing`/`malware`/`spam`. The targeted fix is in progress. Do not
   treat this deployment as a production-quality threat filter yet.
-- CPU inference runs ~200–500 ms per mail. Trend windows are 7 days.
+- Measured 27 Nov 2026: the deployed ONNX/DirectML batch path averaged
+  14.52 ms per email (68.8 emails/s); the PyTorch CPU checkpoint evaluator
+  averaged 205.07 ms. Single-request latency and other hardware will differ.
 - Urgency heuristics over-fire on `noreply@` senders.
 - The in-process rate limiter and task store mean single-worker runs only.
   No auto-delete or label writes — triage advice, not enforcement.
-- `models/roberta_model.py` defaults to `max_len=384` while training and
-  evaluation used `320`; inference is consistent within itself either way, but
-  the two paths are not bitwise-identical in truncation.
-- Model quality numbers intentionally absent here: run
-  `python models/evaluate.py --model both` on your own checkpoint.
+- `models/roberta_model.py` serves the ONNX export with `max_len=384`; the
+  PyTorch checkpoint evaluator uses the training ceiling of 320. Both paths
+  measured 98.00% accuracy on the holdout, but truncation is not bitwise-identical.
 
 <div align="center">
 
