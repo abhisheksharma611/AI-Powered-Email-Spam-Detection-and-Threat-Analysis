@@ -10,12 +10,9 @@
 ![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)
 ![Local First](https://img.shields.io/badge/Data-local--only-orange.svg)
 
-A local-first web app that reads your Gmail, classifies each message into one
-of six categories with a fine-tuned RoBERTa + sklearn ensemble, and explains
-every verdict with a risk breakdown, urgency score, sender reputation, and an
-AI-written summary. Mailbox changes require your explicit review and consent.
-Built as a 7th-semester major project by **Abhishek Kumar T**. No hosting; Gmail
-and optional local Ollama are the only external services used.
+A local-first web app that reads your Gmail and sorts each message into six categories with a fine-tuned RoBERTa model and a scikit-learn ensemble. Every result includes a risk breakdown, urgency score, sender reputation, and an AI summary when local Ollama is running. You review and approve mailbox changes before they happen.
+
+Built as a 7th-semester major project by **Abhishek Kumar T**. There is no hosted backend. The app talks to Gmail and optional local Ollama; Bootstrap, Font Awesome, and Chart.js load from CDNs.
 
 </div>
 
@@ -25,49 +22,34 @@ and optional local Ollama are the only external services used.
 
 <table>
 <tr>
-<td align="center"><img src="docs/screenshots/landing.png" width="380" alt="Landing page"><br>🏠 Landing</td>
-<td align="center"><img src="docs/screenshots/dashboard.png" width="380" alt="Dashboard"><br>📊 Dashboard</td>
+<td align="center"><img src="docs/screenshots/landing%20page.png" width="380" alt="Landing page"><br>🏠 Landing</td>
+<td align="center"><img src="docs/screenshots/dashboard%20page.png" width="380" alt="Dashboard"><br>📊 Dashboard</td>
 </tr>
 <tr>
-<td align="center"><img src="docs/screenshots/results.png" width="380" alt="Results table"><br>📋 Results</td>
-<td align="center"><img src="docs/screenshots/email-view.png" width="380" alt="Email view with analysis"><br>✉️ Email view</td>
+<td align="center"><img src="docs/screenshots/results%20page.png" width="380" alt="Results table"><br>📋 Results</td>
+<td align="center"><img src="docs/screenshots/email-view%20page.png" width="380" alt="Email view with analysis"><br>✉️ Email view</td>
 </tr>
 </table>
 
 </div>
 
-Screenshots live as PNGs under `docs/screenshots/`. App icons:
-`static/img/logo.png` (37,653 bytes, navbar + login) and
-`static/img/favicon.ico` (15,406 bytes, tab icon).
+The screenshots are PNG files in `docs/screenshots/`. The navbar and login page use `static/img/logo.png` (37,653 bytes), and the browser tab uses `static/img/favicon.ico` (15,406 bytes).
 
-## Features
+## ✨ Features
 
-- **📅 Selectable scan period**, choose 7 days, 30 days, this month, or a custom
-  date range before scanning. Your choice is remembered per account, so the next
-  scan starts where you left off. Gmail's `before:` operator is exclusive, so
-  custom ranges are sent as `before:<end>+1 day` to include the end date.
-- **🧠 6-class classification**, legitimate, spam, promotion, phishing, malware,
-  newsletter. Only spam, phishing, and malware count as threats.
-- **Risk scoring (0-100)** with a visible breakdown: base model score plus
-  urgency, learned-keyword, and sender-reputation boosts.
-- **⏰ Urgency detection**, time-pressure language ("act now", "within 24 hours")
-  scored separately from malice.
-- **👤 Sender reputation**, per-sender history with time decay; repeat offenders
-  raise the score of their future mail.
-- **🌱 Adaptive keywords**, the app learns dangerous terms from high-confidence
-  phishing/malware mail and boosts later mail containing them (capped, no
-  runaway feedback).
-- **📥 Gmail scan**, latest 50 mails, batched fetching with retry and backoff.
-- **⚡ Sync + background scans**, small scans render directly; large ones run in
-  a cancellable background task with a progress bar.
-- **✏️ Single-text analysis** without touching Gmail. The unsafe redundant bulk-text route was removed.
-- **📈 Analytics + threat console**, category mix, urgency top-5, risk
-  distribution, 7-day trend, high-risk timeline, plus fragment endpoints so the
-  table and console refresh without a full page load.
-- **🔍 Per-mail view**, sanitized body (XSS-stripped), 90–120 word AI explanation,
-  full risk breakdown, and an optional 50–80 word AI summary.
+- 📅 Pick a scan period: 7 days, 30 days, this month, or a custom date range. The app remembers your choice for each account. Gmail's `before:` operator excludes the end date, so custom ranges use `before:<end>+1 day` to include it.
+- 🧠 Classify mail into six categories: legitimate, spam, promotion, phishing, malware, and newsletter. Spam, phishing, and malware count as threats.
+- 🧮 Show a risk score from 0 to 100, with the model score, urgency, learned keywords, and sender reputation broken out separately.
+- ⏰ Score urgency from time-pressure wording such as "act now" and "within 24 hours". Urgency is tracked apart from malice.
+- 👤 Keep a per-sender reputation history with time decay. Repeated offenders raise the score of later mail from the same sender.
+- 🌱 Learn keywords from high-confidence phishing and malware mail. Later messages that contain those words get a capped boost, which prevents runaway feedback.
+- 📥 Fetch the latest 50 Gmail messages in batches, with retry and backoff for rate limits.
+- ⚡ Run small scans directly and large scans in a cancellable background task with a progress bar.
+- ✏️ Analyze a single piece of text without touching Gmail. The old raw-text bulk route has been removed.
+- 📈 Show category mix, urgency top-5, risk distribution, a 7-day trend, and a high-risk timeline. Fragment endpoints refresh the table and console without reloading the whole page.
+- 🔍 Open a sanitized email body with a 90–120 word AI explanation, the full risk breakdown, and an optional 50–80 word AI summary.
 
-## 🏷️ Category & Risk Legend (as shown in the UI)
+## 🏷️ Category and risk legend
 
 | Category | Badge | Meaning |
 |---|---|---|
@@ -79,7 +61,7 @@ Screenshots live as PNGs under `docs/screenshots/`. App icons:
 | 🦠 Malware | purple | Malicious payload suspected |
 
 Risk pills: 🟢 Low (0–40), ⚠️ Medium (41–69), 🔴 High (70–100).
-Icons come from Font Awesome (CDN) plus the emoji above; charts from Chart.js.
+Icons come from Font Awesome through a CDN, with the emoji shown above. Charts use Chart.js.
 
 ## 🏗️ Architecture
 
@@ -96,11 +78,9 @@ Browser (Jinja pages + vanilla JS + Chart.js)
   └── models/email_model.py  SQLite via SQLAlchemy (nine owner-aware models)
 ```
 
-One request path, one analysis pipeline: synchronous and background scans call
-the same `run_analysis()` path, so attachment handling, prediction, guardrails,
-and stored results use the same contracts.
+Synchronous and background scans both call `run_analysis()`. They share the same attachment handling, prediction, guard, and storage code.
 
-## 🔄 How One Scan Works
+## 🔄 How a scan works
 
 ```text
 Login with Google -> Dashboard -> Scan inbox
@@ -110,10 +90,9 @@ Login with Google -> Dashboard -> Scan inbox
   -> Results table -> open any mail for the full breakdown
 ```
 
-## 🗺️ Pages & Routes
+## 🗺️ Pages and routes
 
-33 Flask route decorators are declared in `app.py` (measured 2026-11-27). The
-main table, plus endpoints that are easy to miss:
+`app.py` had 33 Flask route decorators when this count was measured on 2026-11-27. These are the main pages and the endpoints that are easy to miss.
 
 | Route | What it does |
 |---|---|
@@ -154,82 +133,55 @@ main table, plus endpoints that are easy to miss:
 | `/email/<email_id>/domain/recheck` | Refreshes owner-scoped domain evidence (POST + CSRF, 5/min) |
 | `/email/<email_id>/attachments/retry` | Reloads bounded attachment evidence (POST + CSRF, 5/min) |
 
-## 🔌 API Reference
+## 🔌 API reference
 
-Authenticated `POST`, `PUT`, `PATCH`, and `DELETE` requests require the
-session-bound token from `<meta name="csrf-token">` in the `X-CSRF-Token`
-header (form field `csrf_token` and JSON `csrf_token` are also accepted).
-Missing or cross-session tokens return `400 {"ok": false, "reason":
-"csrf_invalid"}`. Action and signal-refresh responses are `Cache-Control: no-store`.
+Authenticated `POST`, `PUT`, `PATCH`, and `DELETE` requests need the session token from `<meta name="csrf-token">`. Send it in the `X-CSRF-Token` header. The app also accepts `csrf_token` in form data or a JSON `csrf_token` field. A missing token or a token from another session returns `400 {"ok": false, "reason":
+"csrf_invalid"}`. Action and signal-refresh responses use `Cache-Control: no-store`.
 
-`GET /email/<email_id>` returns current bounded attachment evidence for the
-standalone page or Results modal without returning file bytes. The two signal
-refresh POSTs persist evidence but do not recompute the stored category or risk
-score; their response and the refreshed panel say so explicitly.
+`GET /email/<email_id>` returns the current bounded attachment evidence for the standalone page or Results modal. It does not return file bytes. The two signal-refresh POSTs save the new evidence, but they leave the stored category and risk score unchanged. Both the response and the refreshed panel say so.
 
-`POST /actions/consent` requires `review_token` and an 8–100 character
-`request_key`. Delete reviews also require `"confirm_text": "DELETE"`; invalid
-confirmation returns `confirmation_required` before any pending audit row is
-created. `POST /actions/execute` validates the same phrase again for delete.
+`POST /actions/consent` needs a `review_token` and a `request_key` between 8 and 100 characters. Delete reviews also need `"confirm_text": "DELETE"`. If the phrase is wrong, the API returns `confirmation_required` before it creates a pending audit row. `POST /actions/execute` checks the phrase again for delete.
 
-**`POST /api/analyze_text`** (login + JSON + CSRF required)
+### ✏️ Analyze one text
+
+`POST /api/analyze_text` requires login, JSON, and CSRF.
 
 ```json
 { "text": "You have won a prize, claim within 24 hours" }
 ```
 
-Returns `category`, `category_info`, `is_spam`, `risk_score`, `risk_level`,
-`confidence`, `model_source`, `degraded`, `guard_applied`, per-class
-`probabilities`, `spam_probability`, `analysis_time`.
-Limits: 5000 chars, 10 req/min. Missing models -> **503**, never a fake label.
-Empty text -> 400, wrong content type -> 415.
+The response includes `category`, `category_info`, `is_spam`, `risk_score`, `risk_level`, `confidence`, `model_source`, `degraded`, `guard_applied`, per-class `probabilities`, `spam_probability`, and `analysis_time`.
 
-`POST /api/summarize_email/<email_id>` is the owner-requested, Results-only short
-summary feature. It returns 50–80 words built from sender, category and attachment
-facts, never reads or writes `Email.ai_explanation`, and keeps the explanation
-modal and its Retry route separate. Do not change this behavior without a new
-explicit request.
+The limit is 5,000 characters and 10 requests per minute. If the models are missing, the API returns 503 instead of inventing a label. Empty text returns 400, and the wrong content type returns 415.
 
-**`POST /api/start_analysis`** -> `{ "task_id": ... }`, then poll
-`GET /api/analysis_status/<task_id>` (`progress`, `status`, `complete`,
-`error`). Cancel with `POST /api/cancel_analysis/<task_id>`. Tasks are
-per-user isolated and expire.
+### 📝 Summarize one email
 
-### Consented mailbox actions
+`POST /api/summarize_email/<email_id>` is the owner-requested summary feature on the Results page. It builds a 50–80 word summary from the sender, category, and attachment facts. It never reads or writes `Email.ai_explanation`, and it stays separate from the explanation modal and its Retry route. Keep this behavior unless the owner asks for a change.
 
-1. `POST /actions/review` with `action` (`label`, `quarantine`,
-   `block_sender`, or `delete`), `email_ids`, and optionally
-   `block_scope=senders|domains`. The response contains an immutable
-   `review_token`, item count, targets, and consequences.
-2. `POST /actions/consent` with that `review_token` and an 8–100 character
-   `request_key`. Replaying the same request returns the same consent tokens.
-3. `POST /actions/execute` with one `token`. Delete also requires
-   `confirm_text: "DELETE"`; it is scheduled for 24 hours later, not run inline.
-4. Cancel a pending delete through `POST /actions/cancel` with its `audit_id`.
-   Reversible actions expose an undo token for 24 hours and use
-   `POST /actions/undo`. `GET /actions/audit` shows current owner-scoped state.
+### ⚡ Start and track a scan
 
-`block_sender` creates a Gmail filter that archives future mail out of the Inbox
-(`removeLabelIds: ['INBOX']`); it does not mark it as Spam. Undo deletes that
-filter.
+`POST /api/start_analysis` returns `{ "task_id": ... }`. Poll `GET /api/analysis_status/<task_id>` for `progress`, `status`, `complete`, and `error`. Use `POST /api/cancel_analysis/<task_id>` to cancel the scan. Tasks belong to one user and expire.
 
-Deletes are durable database work, not an in-process timer. Schedule this
-command on the same host as the app and database (for example every five
-minutes with Windows Task Scheduler or cron):
+### 🤝 Consented mailbox actions
+
+1. Send `POST /actions/review` with an `action` (`label`, `quarantine`, `block_sender`, or `delete`), a list of `email_ids`, and, when needed, `block_scope=senders|domains`. The response contains an immutable `review_token`, item count, targets, and consequences.
+2. Send `POST /actions/consent` with that `review_token` and an 8–100 character `request_key`. Replaying the same request returns the same consent tokens.
+3. Send `POST /actions/execute` with one `token`. Delete also needs `confirm_text: "DELETE"` and is scheduled for 24 hours later instead of running immediately.
+4. Cancel a pending delete with `POST /actions/cancel` and its `audit_id`. Reversible actions have an undo token that lasts 24 hours; use `POST /actions/undo` to reverse them. `GET /actions/audit` shows the signed-in owner's current action state.
+
+`block_sender` creates a Gmail filter that archives future mail out of the Inbox by using `removeLabelIds: ['INBOX']`. It does not mark the mail as Spam. Undo removes the filter.
+
+Deletes are stored in the database, not held in an in-process timer. Run this command on the same host as the app and database, for example every five minutes with Windows Task Scheduler or cron.
 
 ```bash
 flask mail-actions run-due
 ```
 
-The worker claims due rows, executes them through Gmail, retries failures after
-five minutes, recovers claims stale for 15 minutes, and treats Gmail 404/410 as
-already completed. It prints a JSON summary. Multiple scheduler processes are
-safe because each row is conditionally claimed before the Gmail call.
+The worker claims due rows, calls Gmail, retries failures after five minutes, and recovers claims that have been stale for 15 minutes. It treats Gmail 404 and 410 responses as already completed and prints a JSON summary. More than one scheduler process is safe because each row is claimed conditionally before the Gmail call.
 
-### ⏱️ Rate limits (in-process, single worker)
+### ⏱️ Rate limits
 
-Implemented as a dict + `threading.Lock` keyed on IP, not a decorator-based
-limiter library. Over-limit calls get JSON `429` with `Retry-After`.
+The app uses an in-process dictionary and `threading.Lock`, keyed by IP. It is not a decorator-based limiter. Calls over the limit return JSON `429` with `Retry-After`. The current setup supports one worker.
 
 | Endpoint | Limit |
 |---|---|
@@ -243,60 +195,57 @@ limiter library. Over-limit calls get JSON `429` with `Retry-After`.
 
 ## 🧰 Prerequisites
 
-- Python 3.11, `pip`, `git`, a Google account.
-- Enough disk for the ONNX model, tokenizer cache, three ensemble artifacts, and Python dependencies.
-- Windows PowerShell commands below; macOS/Linux equivalents differ only in
-  venv activation (`source venv/bin/activate`) and `cp` vs `Copy-Item`.
+- Python 3.11, `pip`, `git`, and a Google account.
+- Enough disk space for the ONNX model, tokenizer cache, three ensemble files, and Python dependencies.
+- The examples below use Windows PowerShell. On macOS or Linux, activate the environment with `source venv/bin/activate` and use `cp` instead of `Copy-Item`.
 
-## Setup — Step by Step
+## 🛠️ Setup
 
-**1️⃣ Clone and enter the folder:**
+### 1️⃣ Clone the repository
 
 ```powershell
 git clone https://github.com/abhisheksharma611/AI-Powered-Email-Spam-Detection-and-Threat-Analysis.git
 cd "AI-Powered-Email-Spam-Detection-and-Threat-Analysis"
 ```
 
-**2️⃣ Virtual environment + dependencies:**
+### 2️⃣ Create the environment and install dependencies
 
 ```powershell
 python -m venv venv; venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
-**3️⃣ Environment file** (everyone brings their own keys — see Gmail Keys):
+### 3️⃣ Add your environment file
+
+Each developer supplies their own keys. Copy the example and fill in the values.
 
 ```powershell
 Copy-Item .env.example .env   # then edit .env and fill values
 ```
 
-**4️⃣ Model weights** (code ships without them — download once):
+### 4️⃣ Download the model files
+
+The code repository does not contain the model files. Download them once from the release.
 
 ```powershell
 gh release download v1.0-models -D models/ --repo abhisheksharma611/AI-Powered-Email-Spam-Detection-and-Threat-Analysis
 ```
 
-Verify that the release contains `roberta_model.onnx` and `tokenizer_cache/`
-as well as the three ensemble artifacts. Older releases may contain only the
-training `.pth`; serving does not load that file. If the ONNX export is missing,
-export it from the approved `.pth` in an environment where PyTorch is allowed.
+Check that the release includes `roberta_model.onnx`, `tokenizer_cache/`, and the three ensemble files. Older releases may contain only the training `.pth`. Serving does not load that file. If the ONNX export is missing, export it from the approved `.pth` in an environment where PyTorch is allowed.
 
-**To retrain instead** (needs `KAGGLE_USERNAME` / `KAGGLE_KEY`, a CUDA GPU, and
-several hours): rebuild the datasets with `models/roberta_train.py`, then run
-`models/roberta_train.py` followed by `models/ensemble_train.py`. The exact
-recipe is in [Training](#-training-exact-recipe) below.
+To retrain instead, you need `KAGGLE_USERNAME`, `KAGGLE_KEY`, a CUDA GPU, and several hours. Rebuild the datasets with `models/roberta_train.py`, then run `models/roberta_train.py` and `models/ensemble_train.py`. The full recipe is in [Training](#-training-exact-recipe).
 
-**5️⃣ Database:**
+### 5️⃣ Create the database
 
 ```powershell
 flask db upgrade
 ```
 
-Alembic is the schema authority; importing the app does not create or alter
-tables. The complete migration chain is included, and a fresh scratch database
-reached head on 2026-11-26.
+Alembic owns the schema. Importing the app does not create or change tables. The repository includes the full migration chain, and a fresh scratch database reached head on 2026-11-26.
 
-**6️⃣ Run** — pick one:
+### 6️⃣ Run the app
+
+Choose one option.
 
 ```powershell
 python app.py                 # dev server, http://localhost:5000
@@ -304,25 +253,22 @@ gunicorn app:app --workers 1  # production-style, single worker only
 python run_local.py           # guided setup + run (installs deps, checks .env)
 ```
 
-Then: login with Google → Dashboard → Scan inbox (10 mails to start) →
-Results → open a mail → Analytics.
+Sign in with Google, open Dashboard, and scan 10 messages to start. Then open Results, inspect a message, and check Analytics.
 
-## 🔑 Gmail Keys (Everyone Brings Their Own)
+## 🔑 Gmail keys
 
-1. Google Cloud -> new project -> enable the **Gmail API**.
-2. OAuth consent screen (External, Test mode is enough for a demo).
-3. OAuth Client ID (Web app) -> redirect URI
-   `http://localhost:5000/callback/google`.
-4. Paste the ID and secret into `.env`.
+1. Create a project in Google Cloud and enable the Gmail API.
+2. Configure the OAuth consent screen. External mode in Test mode is enough for a demo.
+3. Create an OAuth Client ID for a web application and add `http://localhost:5000/callback/google` as the redirect URI.
+4. Put the client ID and secret in `.env`.
 
-The app requests `gmail.modify` so it can scan mail and perform actions you
-explicitly review and approve. Detection alone never labels, quarantines,
-blocks, or deletes anything. Delete requires typed confirmation and a 24-hour
-delay; it runs only when the documented worker is scheduled. Revoke access
-anytime from Google Account -> Security. Never commit `.env`,
-`credentials.json`, `emails.db`, or `flask_session/` — see `SECURITY.md`.
+The app requests `gmail.modify` so it can read mail and carry out actions that you review and approve. Detection alone never labels, quarantines, blocks, or deletes anything. Delete asks you to type a confirmation phrase and waits 24 hours. It runs only when the documented worker is scheduled.
 
-## ⚙️ Configuration (`.env`)
+You can revoke access from Google Account → Security. Never commit `.env`, `credentials.json`, `emails.db`, or `flask_session/`. See `SECURITY.md` for the disclosure rules.
+
+## ⚙️ Configuration
+
+The app reads these values from `.env`.
 
 | Variable | Purpose |
 |---|---|
@@ -337,25 +283,15 @@ anytime from Google Account -> Security. Never commit `.env`,
 | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | 🤖 Optional per-mail AI summaries, served by **local Ollama**. Defaults to `http://localhost:11434` with `gemma2:2b`. Not running → summaries skipped silently. |
 | `OLLAMA_TIMEOUT` / `OLLAMA_NUM_CTX` / `OLLAMA_NUM_PREDICT` / `OLLAMA_KEEP_ALIVE` | ⚙️ Ollama tuning. Defaults 90 s / 4096 ctx / 190 tokens / 5 m. `OLLAMA_NUM_PREDICT` is the hard token ceiling on one explanation — it must leave room for the closing "what to do" sentence, so do not set it below ~150. |
 
-**Which model writes the per-mail summary?** `gemma2:2b`, run by Ollama on your
-own machine at `localhost:11434`. It is not Nemotron and it is not an NVIDIA
-API — nothing is sent to a cloud provider. A commented-out NVIDIA NIM block also
-sits in `utils/ai_explanation.py`; it is inactive and reads no credentials.
+Ollama runs `gemma2:2b` on your own machine at `localhost:11434`. The app does not send summaries to a cloud provider. The NVIDIA NIM block in `utils/ai_explanation.py` is commented out and reads no credentials.
 
-Database is SQLite (`emails.db`, created by Alembic). Sessions now use
-Flask-Session with a server-side CacheLib filesystem store; the browser cookie
-holds only an opaque session ID. Access/refresh tokens are not browser-readable,
-and the Google client secret is injected only into the runtime Google client.
-Refresh tokens are also stored in plaintext in `oauth_store` so scans and the
-scheduled-delete worker can run without an active browser session. Neither the
-session cache nor SQLite is encrypted at rest: protect the host, filesystem
-permissions, and backups. Set `FLASK_SECRET_KEY` and `SESSION_COOKIE_SECURE=1`
-for HTTPS deployments. Forwarded headers are ignored unless the immediate peer
-is listed in `TRUSTED_PROXY_IPS`.
+The database is SQLite (`emails.db`), created by Alembic. Sessions use Flask-Session with a server-side CacheLib filesystem store, so the browser cookie holds only an opaque session ID. Access and refresh tokens are not readable from the cookie, and the Google client secret is injected only into the runtime Google client.
+
+Refresh tokens are stored in plaintext in `oauth_store` so scans and the scheduled-delete worker can run without an active browser session. The session cache and SQLite database are not encrypted at rest. Protect the host, filesystem permissions, and backups. Set `FLASK_SECRET_KEY` and `SESSION_COOKIE_SECURE=1` for HTTPS. Forwarded headers are ignored unless the immediate peer appears in `TRUSTED_PROXY_IPS`.
 
 ## 🤖 Models
 
-Serving uses these local artifacts in `models/`:
+Serving uses these local files in `models/`.
 
 | File | Role |
 |---|---|
@@ -365,43 +301,20 @@ Serving uses these local artifacts in `models/`:
 | `vectorizer.joblib` | 20k TF-IDF (1–2gram) vocabulary |
 | `encoder.joblib` | Label map |
 
-`best_roberta_model.pth` is a training/export artifact only. PyTorch may be
-blocked by Windows Application Control; the serving path does not import it.
-If only one classifier branch loads, the API labels the result as degraded and
-single-source; if neither loads, analysis fails explicitly rather than returning
-fake probabilities.
+`best_roberta_model.pth` is used only for training and export. Windows Application Control may block PyTorch, but the serving path does not import it. If one classifier branch loads, the API marks the result as degraded and single-source. If neither branch loads, analysis fails instead of returning made-up probabilities.
 
-Training and evaluation use `MAX_LEN=320`; ONNX inference defaults to 384 for
-serving headroom. This truncation difference remains a documented limitation.
+Training and evaluation use `MAX_LEN=320`. ONNX inference defaults to 384 for serving headroom. This truncation difference is a known limitation.
 
 ### 🏋️ Training (exact recipe)
 
-- **Split:** pinned group-aware manifest (`models/split_manifest.csv`) with 7,203 train / 1,028 validation / 2,055 test rows and zero near-duplicate groups crossing splits. Training code uses seed 42; stratified 80/10/10 is a fallback only when the manifest is unavailable. `test_set.csv` is frozen and evaluation-only.
-- **RoBERTa** (`models/roberta_train.py`): `roberta-base`, batch 8 ×
-  grad-accum 2 (effective 16), `MAX_LEN=320`, AdamW LR 2e-5, 12 epochs, early stop
-  (patience 3) on **macro-F1** to protect the small malware class,
-  class-weighted loss, FP16 on CUDA.
-- **Ensemble** (`models/ensemble_train.py`): TF-IDF 20k (1–2gram,
-  sublinear, min_df 2, max_df 0.95) on cleaned text plus 10 engineered
-  engineered signals from raw text (see `models/utils/preprocessing.py` — length,
-  caps ratio, special-char ratio, URL flag, phone flag, urgency-word score, and
-  4 marker features) → one fit each of MultinomialNB,
-  balanced LogisticRegression, balanced RandomForest, GradientBoosting,
-  MLP (128×64), combined as soft-voting.
-- **Eval:** `python models/evaluate.py --model both` prints accuracy,
-  macro/weighted precision/recall/F1, confusion matrices, per-class results and
-  latency. `python models/evaluate.py --orchestrator` scores the deployed
-  90% RoBERTa + 10% ensemble predictor. The production batch-path measurements
-  below also assert that every prediction used both branches.
+- Split: the pinned group-aware manifest is `models/split_manifest.csv`, with 7,203 train rows, 1,028 validation rows, and 2,055 test rows. No near-duplicate group crosses a split. Training uses seed 42. Stratified 80/10/10 is a fallback when the manifest is unavailable. `test_set.csv` is frozen for evaluation only.
+- RoBERTa: `models/roberta_train.py` uses `roberta-base`, batch 8, gradient accumulation 2 for an effective batch of 16, `MAX_LEN=320`, AdamW with a 2e-5 learning rate, 12 epochs, and early stopping with patience 3 on macro-F1 to protect the small malware class. It uses class-weighted loss and FP16 on CUDA.
+- Ensemble: `models/ensemble_train.py` uses TF-IDF with 20,000 features, 1–2 grams, sublinear term frequency, `min_df=2`, and `max_df=0.95`. It adds 10 engineered signals from raw text through `models/utils/preprocessing.py`: length, caps ratio, special-character ratio, URL flag, phone flag, urgency-word score, and four marker features. It fits MultinomialNB, balanced LogisticRegression, balanced RandomForest, GradientBoosting, and MLP (128×64), then combines them with soft voting.
+- Eval: `python models/evaluate.py --model both` prints accuracy, macro and weighted precision, recall, F1, confusion matrices, per-class results, and latency. `python models/evaluate.py --orchestrator` scores the deployed 90% RoBERTa and 10% ensemble predictor. The production batch measurements below also check that every prediction used both branches.
 
-### Measured results — 27 Nov 2026 batch run
+### 📊 Measured results from the 27 Nov 2026 batch run
 
-A later stabilization gate reported **98.00% fused accuracy** on the same 2,055-row
-holdout. The table below preserves the earlier 27 Nov batch measurement and its
-matching confusion matrix. That run used `prepare_for_model()` with its 200-word
-cap, the deployed ONNX RoBERTa model through DirectML, `Predictor.predict_batch()`,
-and the serve-time body guard. All **2,055 / 2,055** combined predictions reported
-`model_source = roberta+ensemble`; none silently fell back to one branch.
+A later stabilization gate reported 98.00% fused accuracy on the same 2,055-row holdout. The table below keeps the earlier 27 Nov batch result and its matching confusion matrix. That run used `prepare_for_model()` with the 200-word cap, the deployed ONNX RoBERTa model through DirectML, `Predictor.predict_batch()`, and the serve-time body guard. All 2,055 combined predictions reported `model_source = roberta+ensemble`; none fell back to one branch.
 
 | Path | Accuracy | Macro F1 | Weighted F1 | Avg inference |
 | --- | --- | --- | --- | --- |
@@ -409,11 +322,7 @@ and the serve-time body guard. All **2,055 / 2,055** combined predictions report
 | RoBERTa ONNX only | 98.00% | 97.90% | 98.01% | 14.56 ms/email |
 | 5-model scikit-learn ensemble only | 97.47% | 97.29% | 97.47% | 0.37 ms/email |
 
-The blend did **not** outperform RoBERTa-only on this holdout. The branches
-disagreed on 58 emails; the full predictor changed one verdict relative to
-RoBERTa-only, and the body guard fired once. The separate PyTorch checkpoint
-evaluation also measured 98.00% accuracy, so the exported serving model
-reproduced the checkpoint's classifications.
+The blend did not beat RoBERTa-only on this holdout. The branches disagreed on 58 messages. The full predictor changed one verdict compared with RoBERTa-only, and the body guard fired once. The separate PyTorch checkpoint evaluation also reached 98.00% accuracy, so the exported serving model matched the checkpoint's classifications.
 
 Combined-predictor per-class F1:
 
@@ -426,7 +335,7 @@ Combined-predictor per-class F1:
 | Newsletter | 97.75% | 378 |
 | Phishing | 95.55% | 207 |
 
-Combined-predictor confusion matrix (rows = actual, columns = predicted):
+Combined-predictor confusion matrix, with actual classes in rows and predicted classes in columns:
 
 | Actual \ Predicted | Spam | Not Spam | Promotion | Malware | Newsletter | Phishing |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -437,125 +346,69 @@ Combined-predictor confusion matrix (rows = actual, columns = predicted):
 | Newsletter | 0 | 5 | 4 | 0 | 369 | 0 |
 | Phishing | 2 | 0 | 0 | 1 | 0 | 204 |
 
-Latency excludes one-time model loading (2.94 s) and input preparation
-(0.03 ms/email). Combined batch throughput was 68.8 emails/s on this machine;
-the PyTorch CPU checkpoint evaluator averaged 205.07 ms/email. These are
-holdout measurements, not a claim about live-inbox precision.
+Latency excludes one-time model loading (2.94 seconds) and input preparation (0.03 ms per email). Combined batch throughput was 68.8 emails per second on this machine. The PyTorch CPU checkpoint evaluator averaged 205.07 ms per email. These are holdout measurements and do not describe live-inbox precision.
 
 ## 🗃️ Dataset
 
-**The dataset is not committed to this repository.** The CSVs are excluded via
-`.gitignore` — clone the repo and the app runs fine, because model weights come
-from the Release and the data is training-only. (`split_manifest.csv` is
-untracked but is NOT covered by `.gitignore`.)
+The CSV files are excluded through `.gitignore` and are not committed. The app gets model weights from the release, while the data is used only for training. `split_manifest.csv` is also untracked, but it is not covered by `.gitignore`.
 
-To retrain, rebuild it from the public sources listed in
-`models/roberta_train.py` (needs your own `KAGGLE_USERNAME` / `KAGGLE_KEY`).
+To rebuild the data, follow the public sources listed in `models/roberta_train.py`. You need your own `KAGGLE_USERNAME` and `KAGGLE_KEY`.
 
-`models/final_training_dataset.csv` — **10,286 rows** (measured 2026-11-09), merged
-from public spam/phishing collections plus author-written synthetic mails, into
-`text, label, category, sender_email` (1,030 phishing + 1,070 malware = 2,100
-threat rows). Class counts: spam 2,391 · not spam 2,132 · newsletter 1,890 ·
-promotion 1,773 · malware 1,070 · phishing 1,030.
+`models/final_training_dataset.csv` has 10,286 rows, measured on 2026-11-09. It combines public spam and phishing collections with synthetic messages written for the project. The column layout is `text, label, category, sender_email`. There are 1,030 phishing rows and 1,070 malware rows, for 2,100 threat rows. The class counts are 2,391 spam, 2,132 not spam, 1,890 newsletter, 1,773 promotion, 1,070 malware, and 1,030 phishing.
 
-`models/test_set.csv` — **2,055 rows**, the same six classes: spam 478 ·
-not spam 426 · newsletter 378 · promotion 355 · malware 211 · phishing 207.
-Frozen: evaluation only, never trained on.
+`models/test_set.csv` has 2,055 rows across the same six classes: 478 spam, 426 not spam, 378 newsletter, 355 promotion, 211 malware, and 207 phishing. It is frozen for evaluation and never used for training.
 
-`models/split_manifest.csv` (10,287 lines incl. header) pins all 10,286 rows to
-train (7,203) / validation (1,028) / test (2,055) groups, 0 straddling groups,
-and lives next to the dataset on disk — untracked, though not `.gitignore`d.
+`models/split_manifest.csv` has 10,287 lines including the header. It pins all 10,286 rows to 7,203 train, 1,028 validation, and 2,055 test groups, with no group split across sets. It lives beside the dataset on disk and is untracked.
 
-## 🧮 Scoring Engine (exactly as coded)
+## 🧮 Scoring engine
 
-**Base risk** by category: legitimate 5, newsletter 10, promotion 30,
-spam 50, phishing 80, malware 85 — scaled by model confidence, halved
-below 25% confidence, clamped 0-100. Level: High ≥ 70, Medium ≥ 41,
-else Low.
+Base risk by category is 5 for legitimate, 10 for newsletter, 30 for promotion, 50 for spam, 80 for phishing, and 85 for malware. The score is scaled by model confidence, halved below 25% confidence, and clamped from 0 to 100. High is ≥ 70, Medium is ≥ 41, and Low is below 41.
 
-**Urgency** (independent of malice): immediate-pressure words
-(immediately, urgent, asap, right now, act now) +40; 24–48h deadlines
-+30; hour mentions +25; day deadlines +20; week-level +10; important
-sender (manager, HR, security, finance, C-suite patterns) +20. Product /
-newsletter context (e.g. "new release available") halves deadline boosts
-so launch announcements don't read as attacks.
+Urgency is scored separately from malice. Immediate-pressure words such as "immediately", "urgent", "asap", "right now", and "act now" add 40. Deadlines of 24–48 hours add 30, hour mentions add 25, day deadlines add 20, and week-level deadlines add 10. Important sender patterns for managers, HR, security, finance, and C-suite roles add 20. Product or newsletter context, such as "new release available", halves deadline boosts so launch announcements do not look like attacks.
 
-**Sender reputation:** per-sender counters (phishing ×4, malware ×4,
-spam ×2, high-urgency ×1) decayed monthly toward half weight, normalized
-against mail volume. Medium history adds +10, High adds +20 to new mail; a sender reads Low until it
-has 10+ seen mails with at least 2 flagged hits.
+Sender reputation uses per-sender counters with weights of 4 for phishing, 4 for malware, 2 for spam, and 1 for high urgency. The counters decay each month toward half weight and are normalized against mail volume. Medium history adds 10 and High history adds 20 to later mail. A sender stays Low until it has at least 10 seen messages and two flagged hits.
 
-**Learned keywords:** terms extracted from phishing/malware mail at
-≥95% confidence (stopwords and short tokens filtered, weight grows with
-frequency, capped at 20 total boost). Only high-confidence verdicts teach,
-so one misclassification can't poison the memory.
+Learned keywords come from phishing and malware mail with confidence of at least 95%. Stopwords and short tokens are removed. The weight grows with frequency and is capped at a total boost of 20. Only high-confidence results teach the system, so one wrong classification cannot poison the keyword memory.
 
-Every verdict stores its `risk_breakdown` (each component's points,
-matched keywords, detection flags) and a 90–120 word plain-language
-`explanation_summary`. Results-only bulk AI Summarize uses a separate
-50–80 word contract and never overwrites the explanation cache.
+Every verdict stores `risk_breakdown`, including component points, matched keywords, and detection flags, plus a 90–120 word plain-language `explanation_summary`. The Results-only bulk AI Summarize feature uses a separate 50–80 word contract and never overwrites the explanation cache.
 
-## 📬 Gmail Integration Notes
+## 📬 Gmail integration
 
-- Lists message IDs first, then fetches bodies in batches of 50 with a
-  short pause between batches; Gmail `429`s requeue with exponential
-  backoff (up to 3 rounds) instead of failing the scan.
-- HTML bodies convert to text for the model; the full email view keeps
-  sanitized HTML via bleach (scripts, iframes, forms, event handlers, and
-  `javascript:` URLs stripped).
-- Dates parse from RFC 2822 headers to UTC; analytics buckets by day.
-- Expired/invalid grants surface a clean "login again" prompt, never a
-  traceback. Refresh tokens are topped up from the plaintext `oauth_store` row
-  when Google omits them on re-login.
+The client lists message IDs first, then fetches bodies in batches of 50 with a short pause between batches. Gmail `429` responses are retried with exponential backoff for up to three rounds instead of failing the scan.
 
-## 🔒 Security Model
+HTML bodies are converted to text for the model. The full email view keeps sanitized HTML through `bleach`, which removes scripts, iframes, forms, event handlers, and `javascript:` URLs.
 
-- Server-side sessions use a private filesystem cache; OAuth tokens are absent
-  from the browser cookie, and the OAuth client secret is never stored in session
-  data. Refresh tokens remain plaintext in the local `oauth_store` table.
-- Authenticated state-changing requests require a session-bound CSRF token.
-  Mailbox reviews, consent, execution, undo, cancellation, and audit queries are
-  bound to the signed-in owner. Action responses are not cacheable.
-- Mailbox writes require an immutable review and explicit per-item consent.
-  Reversible actions retain bounded undo evidence; permanent delete is delayed
-  24 hours and remains cancelable until worker execution.
-- Security headers on every response: `nosniff`, `DENY` framing, a
-  Content-Security-Policy that still allows `unsafe-inline`/`unsafe-eval`
-  (so it does **not** block injected inline scripts), `Referrer-Policy`.
-- Per-user data isolation on every query (`user_email` scope); task ids
-  checked against the session owner.
-- `bleach` sanitization plus a script-free, sandboxed iframe isolates every
-  rendered email body from application CSS and scripts. Sender CSS cannot restyle
-  the host UI, and remote images require explicit consent before loading.
-- Detection never triggers a mailbox write by itself. A classifier mistake is
-  advisory until the owner reviews and approves an action.
-- See `SECURITY.md` for disclosure rules.
+Dates are parsed from RFC 2822 headers into UTC, and analytics groups them by day.
 
-## 🛢️ Database Schema
+Expired or invalid grants show a "login again" prompt instead of a traceback. When Google leaves out a refresh token during re-login, the client keeps the existing token from the plaintext `oauth_store` row.
 
-The app has nine SQLAlchemy models: `Email`, `SenderReputation`,
-`LearnedKeyword`, `OAuthStore`, `ScanSession`, `DomainReputation`,
-`AttachmentScan`, `MailActionAudit`, and `ActionUndo`. Reputation, keyword,
-domain, attachment, action, and undo records are scoped to an owner where
-applicable. There are 14 Alembic revisions in the stabilization working tree,
-including a complete email/OAuth root, idempotent historical revisions, the
-updated-at trigger revision, per-user ownership reconciliation, and action
-idempotency/cancellation/retry fields.
+## 🔒 Security model
 
-## ✅ Continuous Integration
+- Sessions live in a private filesystem cache. OAuth tokens are not stored in the browser cookie, and the OAuth client secret is not kept in session data. Refresh tokens remain plaintext in the local `oauth_store` table.
+- Authenticated state-changing requests need a session-bound CSRF token. Mailbox review, consent, execution, undo, cancellation, and audit queries belong to the signed-in owner. Action responses are not cacheable.
+- Mailbox writes need an immutable review and explicit consent for each item. Reversible actions keep bounded undo evidence. Permanent delete waits 24 hours and can be canceled until the worker runs.
+- Every response includes `nosniff`, `DENY` framing, a Content-Security-Policy, and `Referrer-Policy`. The current policy still allows `unsafe-inline` and `unsafe-eval`, so it does not block injected inline scripts.
+- Every query scopes data by `user_email`, and task IDs are checked against the session owner.
+- bleach sanitization and a script-free sandboxed iframe keep rendered email bodies away from application CSS and scripts. Sender CSS cannot restyle the host UI. Remote images load only after explicit consent.
+- Detection never changes the mailbox on its own. A classifier result stays advisory until the owner reviews and approves an action.
+- `SECURITY.md` contains the disclosure rules.
 
-`.github/workflows/ci.yml` installs `requirements.txt`, compiles the app, models,
-utilities, and migrations, and performs a fresh `flask db upgrade` against a
-scratch SQLite database. The dependency manifest selects `onnxruntime-directml`
-on Windows and the portable CPU `onnxruntime` package on Linux.
+## 🛢️ Database schema
 
-Report deliverables, local test artifacts, screenshots, datasets, model binaries,
-and private runtime files are intentionally excluded from GitHub.
+The app has nine SQLAlchemy models: `Email`, `SenderReputation`, `LearnedKeyword`, `OAuthStore`, `ScanSession`, `DomainReputation`, `AttachmentScan`, `MailActionAudit`, and `ActionUndo`. Reputation, keyword, domain, attachment, action, and undo records are scoped to an owner where needed.
 
-## 📁 Folder Structure
+There are 14 Alembic revisions, including the email/OAuth root, idempotent historical migrations, updated-at triggers, per-user ownership reconciliation, and action idempotency, cancellation, and retry fields.
+
+## ✅ Continuous integration
+
+`.github/workflows/ci.yml` installs `requirements.txt`, compiles the app, models, utilities, and migrations, and runs `flask db upgrade` against a fresh scratch SQLite database. The dependency file selects `onnxruntime-directml` on Windows and the portable CPU `onnxruntime` package on Linux.
+
+Report deliverables, local test artifacts, datasets, model binaries, and private runtime files are kept out of GitHub through `.gitignore`. The four product screenshots in `docs/screenshots/` are tracked.
+
+## 📁 Folder structure
 
 <details>
-<summary>📁 Folder Structure (as in VS Code) — click to expand</summary>
+<summary>📁 Folder structure in VS Code</summary>
 
 ```text
 AI-Powered-Email-Spam-Detection-and-Threat-Analysis/
@@ -567,10 +420,10 @@ AI-Powered-Email-Spam-Detection-and-Threat-Analysis/
 │       └── ci.yml                    # compile + fresh migration, no deploy
 ├── docs/
 │   └── screenshots/
-│       ├── landing.png               # landing page (PNG)
-│       ├── dashboard.png             # dashboard (PNG)
-│       ├── results.png               # results table (PNG)
-│       └── email-view.png            # email view (PNG)
+│       ├── landing page.png          # landing page (PNG)
+│       ├── dashboard page.png        # dashboard (PNG)
+│       ├── results page.png          # results table (PNG)
+│       └── email-view page.png       # email view (PNG)
 ├── migrations/
 │   └── versions/                     # 14 Alembic revisions, single head
 │       ├── add_sender_reputation.py
@@ -610,9 +463,7 @@ AI-Powered-Email-Spam-Detection-and-Threat-Analysis/
 └── .env.example / .gitignore
 ```
 
-Media formats in repo: **PNG** (screenshots, logo) and **ICO** (favicon).
-Category/risk icons are Font Awesome classes + emoji (see legend above), not
-image files.
+The repository uses PNG for screenshots and the logo, and ICO for the favicon. Category and risk icons use Font Awesome classes and emoji from the legend above.
 
 </details>
 
@@ -628,40 +479,17 @@ image files.
 | Training/export fails at `import torch` | 🐍 PyTorch is needed only for training/export and may be blocked by Windows Application Control (`WinError 4551`). Serving uses ONNX Runtime and does not import torch. |
 | `ModuleNotFoundError` | 🐍 venv not activated or `pip install -r requirements.txt` skipped. |
 
-## ⚠️ Honest Limitations
+## ⚠️ Known limitations
 
-- **Inbox false-positive bug.** The targeted classifier fix passes local
-  synthetic spoof, holdout, guard, and sender-usage gates. The original
-  **45-email live Gmail refetch remains unauthorised and unverified**, so the
-  live-inbox outcome is still pending.
-- **The 0.90 RoBERTa / 0.10 ensemble fusion is measured-inert.** On the
-  2,055-row holdout the blend changed **0 of 2,055** predictions (branches
-  disagreed on 61 of them in the stored holdout measurement).
-  It changes the confidence number, never the winner. Kept per explicit user
-  decision — not because it helps.
-- **Current measured holdout:** fused accuracy **98.00%**, phishing recall
-  **98.55%**, threat catch **99.28%**, guard over-blocks **0**, degraded rows
-  **0**. Sender ablation changes **427** predictions and drops accuracy to
-  **77.81%**, confirming sender usage. Three Phase 0 comparisons remain red
-  because Phase 0 used a different 1,895-row holdout: accuracy **-0.73 pt**,
-  phishing recall **-0.37 pt**, threat catch **-0.19 pt**.
-- Measured 27 Nov 2026: the deployed ONNX/DirectML batch path averaged
-  14.52 ms per email (68.8 emails/s); the PyTorch CPU checkpoint evaluator
-  averaged 205.07 ms. Single-request latency and other hardware will differ.
+- The targeted classifier fix passes the local synthetic spoof, holdout, guard, and sender-usage gates. The original 45-email live Gmail refetch is still unauthorised and unverified, so the live-inbox result remains pending.
+- The 0.90 RoBERTa and 0.10 ensemble fusion changed 0 of 2,055 predictions on the holdout. The branches disagreed on 61 messages. The blend changes the confidence number but not the winning class. It stays in place because the owner chose it.
+- The current measured holdout has 98.00% fused accuracy, 98.55% phishing recall, 99.28% threat catch, 0 guard over-blocks, and 0 degraded rows. Sender ablation changes 427 predictions and lowers accuracy to 77.81%, which confirms that sender information affects the model. Three Phase 0 comparisons are still red because Phase 0 used a different 1,895-row holdout: accuracy is 0.73 points lower, phishing recall 0.37 points lower, and threat catch 0.19 points lower.
+- On 27 Nov 2026, the deployed ONNX/DirectML batch path averaged 14.52 ms per email, or 68.8 emails per second. The PyTorch CPU checkpoint evaluator averaged 205.07 ms. Single-request latency and other hardware will differ.
 - Urgency heuristics can still over-fire on some `noreply@` senders.
-- The in-process rate limiter and task store mean single-worker runs only.
-  Forwarded headers are ignored unless the immediate peer is listed in
-  `TRUSTED_PROXY_IPS`; configure that allowlist behind a trusted proxy.
-  Do not rely on scheduled deletion until `flask mail-actions run-due` is
-  configured and verified on the deployment host.
-- `models/roberta_model.py` defaults to `max_len=384` while training and
-  evaluation used `320`; inference is consistent within itself either way, but
-  the two paths are not bitwise-identical in truncation.
-- CPU inference latency was not measured; the stored GPU-host figures are
-  ≈ 9 ms (RoBERTa) / ≈ 17 ms (fused) per mail.
-- `torch` cannot be imported on the maintainer's machine as of 2026-11-14
-  (Windows Application Control policy, `WinError 4551`). This blocks training
-  and ONNX export, not the ONNX-based serving path.
+- The in-process rate limiter and task store support one worker. Forwarded headers are ignored unless the immediate peer is listed in `TRUSTED_PROXY_IPS`, so configure that allowlist when running behind a trusted proxy. Scheduled deletion is not ready to rely on until `flask mail-actions run-due` is configured and verified on the deployment host.
+- `models/roberta_model.py` defaults to `max_len=384`, while training and evaluation used `320`. Inference is consistent within itself, but truncation is not bitwise identical between the two paths.
+- CPU inference latency has not been measured. The stored GPU-host figures are ≈ 9 ms for RoBERTa and ≈ 17 ms for the fused path per message.
+- `torch` could not be imported on the maintainer's machine as of 2026-11-14 because Windows Application Control blocked it with `WinError 4551`. This blocks training and ONNX export, not ONNX-based serving.
 
 <div align="center">
 
@@ -669,7 +497,7 @@ image files.
 
 Branch/PR rules → [`CONTRIBUTING.md`](CONTRIBUTING.md) ·
 Secret handling → [`SECURITY.md`](SECURITY.md) ·
-MIT — see [`LICENSE`](LICENSE)
+MIT → [`LICENSE`](LICENSE)
 
 Copyright (c) 2026 **Abhishek Kumar T**
 
