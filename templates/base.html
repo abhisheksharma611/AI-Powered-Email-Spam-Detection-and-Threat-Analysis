@@ -1,45 +1,101 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-user-timezone="{{ session.get('timezone', '') }}"
+      data-user-locale="{{ session.get('locale', '') }}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <!-- Both theme-color values follow the OS theme. Without this the browser
-         chrome stays light around a dark page. color-scheme is set in CSS on
-         <html> (see style.css) -- the guideline asks for it there so the native
-         scrollbar, <select> popups and date pickers stop rendering light. -->
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#e9ecef">
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#121212">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <meta name="color-scheme" id="colorScheme" content="light dark">
+    <meta name="theme-color" id="themeColor" content="#e9ecef">
     <title>{% block title %}SpamProtection - AI Email Security{% endblock %}</title>
 
-    <!-- THEME SYNC — runs before the stylesheets so there is no flash.
-         Measured: with no data-bs-theme, Bootstrap 5.3 is entirely outside the
-         theming loop — it ships [data-bs-theme="dark"] selectors only and never
-         looks at prefers-color-scheme. Every Bootstrap component (badges,
-         .btn-light, .dropdown-menu, .form-select, .table, .modal) was therefore
-         frozen to its light palette, and the dark styling for all of it had to
-         be hand-written rule by rule.
-
-         Setting the attribute makes Bootstrap participate natively, and the
-         change listener is what makes a live OS theme switch apply: CSS media
-         queries are already reactive, but anything a script writes into
-         style.* is not, so those call sites listen for this too (see
-         tileTint and modalIframeTheme in results.html / email_view.html). -->
+    <!-- Apply the saved theme before CSS so Bootstrap and custom surfaces paint once. -->
     <script>
     (function () {
-        var mq = window.matchMedia('(prefers-color-scheme: dark)');
+        var storageKey = 'spamprotection-theme';
+        var media = window.matchMedia('(prefers-color-scheme: dark)');
         var root = document.documentElement;
-        function apply() {
-            root.setAttribute('data-bs-theme', mq.matches ? 'dark' : 'light');
+        var listeners = [];
+        var preference = 'system';
+        try {
+            var saved = localStorage.getItem(storageKey);
+            if (saved === 'light' || saved === 'dark' || saved === 'system') preference = saved;
+        } catch (error) {
+            preference = 'system';
         }
-        apply();
-        if (mq.addEventListener) { mq.addEventListener('change', apply); }
-        else if (mq.addListener) { mq.addListener(apply); }  // Safari < 14
-        // Exposed so page scripts can react to the same event instead of
-        // attaching a second listener to the same query.
-        window.__onThemeChange = function (fn) {
-            if (mq.addEventListener) { mq.addEventListener('change', fn); }
-            else if (mq.addListener) { mq.addListener(fn); }
+
+        function effectiveTheme() {
+            return preference === 'system' ? (media.matches ? 'dark' : 'light') : preference;
+        }
+
+        function notify(theme) {
+            listeners.slice().forEach(function (listener) { listener(theme, preference); });
+            document.dispatchEvent(new CustomEvent('spamprotection:themechange', {
+                detail: {theme: theme, preference: preference}
+            }));
+        }
+
+        function apply(shouldNotify) {
+            var theme = effectiveTheme();
+            var changed = root.getAttribute('data-bs-theme') !== theme;
+            root.setAttribute('data-bs-theme', theme);
+            root.setAttribute('data-theme-preference', preference);
+            var scheme = document.getElementById('colorScheme');
+            if (scheme) scheme.content = preference === 'system' ? 'light dark' : preference;
+            var color = document.getElementById('themeColor');
+            if (color) color.content = theme === 'dark' ? '#121212' : '#e9ecef';
+            if (shouldNotify && changed) notify(theme);
+        }
+
+        function setPreference(next) {
+            if (next !== 'light' && next !== 'dark' && next !== 'system') return;
+            preference = next;
+            try {
+                if (next === 'system') localStorage.removeItem(storageKey);
+                else localStorage.setItem(storageKey, next);
+            } catch (error) {}
+            apply(true);
+        }
+
+        function toggleTheme() {
+            var target = effectiveTheme() === 'dark' ? 'light' : 'dark';
+            var systemTheme = media.matches ? 'dark' : 'light';
+            preference = target === systemTheme ? 'system' : target;
+            try {
+                if (preference === 'system') localStorage.removeItem(storageKey);
+                else localStorage.setItem(storageKey, preference);
+            } catch (error) {}
+            apply(true);
+        }
+
+        function subscribe(listener) {
+            if (typeof listener === 'function') listeners.push(listener);
+            return function () {
+                listeners = listeners.filter(function (item) { return item !== listener; });
+            };
+        }
+
+        window.SpamProtectionTheme = {
+            get preference() { return preference; },
+            get theme() { return effectiveTheme(); },
+            setPreference: setPreference,
+            toggle: toggleTheme,
+            subscribe: subscribe
         };
+        window.__onThemeChange = subscribe;
+        apply(false);
+
+        function onSystemChange() {
+            if (preference === 'system') apply(true);
+        }
+        if (media.addEventListener) media.addEventListener('change', onSystemChange);
+        else if (media.addListener) media.addListener(onSystemChange);
+        window.addEventListener('storage', function (event) {
+            if (event.key !== storageKey) return;
+            preference = event.newValue === 'light' || event.newValue === 'dark'
+                ? event.newValue : 'system';
+            apply(true);
+        });
     })();
     </script>
 
@@ -75,7 +131,7 @@
         .bg-legitimate { background-color: var(--color-legitimate) !important; color: white !important; }
         .bg-promotion { background-color: var(--color-promotion) !important; color: white !important; }
         .bg-malware { background-color: var(--color-malware) !important; color: white !important; }
-        .bg-newsletter { background-color: var(--color-newsletter) !important; color: white !important; }
+        .bg-newsletter { background-color: var(--color-newsletter) !important; color: #0f172a !important; }
         
         /* Prevent horizontal overflow on all devices */
         html, body {
@@ -130,8 +186,8 @@
             flex-shrink: 0;
             margin-left: 12px;
             padding: 8px;
-            min-width: 24px;
-            min-height: 24px;
+            min-width: 44px;
+            min-height: 44px;
         }
         
         /* Success alert styling override */
@@ -191,34 +247,32 @@
 }
 
 /* Dark mode overrides for flash alerts */
-@media (prefers-color-scheme: dark) {
-    .flash-alert.alert-success {
-        background: linear-gradient(135deg, #0d6b4b 0%, #0a8f5c 100%);
-        color: #d1fae5;
-        border-left: 4px solid #4ade80;
-        box-shadow: 0 2px 12px rgba(34, 197, 94, 0.25);
-    }
-    .flash-alert.alert-info {
-        background: linear-gradient(135deg, #1e4d8c 0%, #2563eb 100%);
-        color: #dbeafe;
-        border-left: 4px solid #60a5fa;
-        box-shadow: 0 2px 12px rgba(59, 130, 246, 0.25);
-    }
-    .flash-alert.alert-warning {
-        background: linear-gradient(135deg, #92400e 0%, #b45309 100%);
-        color: #fef3c7;
-        border-left: 4px solid #fbbf24;
-        box-shadow: 0 2px 12px rgba(245, 158, 11, 0.25);
-    }
-    .flash-alert.alert-danger {
-        background: linear-gradient(135deg, #991b1b 0%, #b91c1c 100%);
-        color: #fee2e2;
-        border-left: 4px solid #f87171;
-        box-shadow: 0 2px 12px rgba(239, 68, 68, 0.25);
-    }
-    .flash-alert .btn-close {
-        filter: invert(1);
-    }
+[data-bs-theme="dark"] .flash-alert.alert-success {
+    background: linear-gradient(135deg, #0d6b4b 0%, #0a8f5c 100%);
+    color: #d1fae5;
+    border-left: 4px solid #4ade80;
+    box-shadow: 0 2px 12px rgba(34, 197, 94, 0.25);
+}
+[data-bs-theme="dark"] .flash-alert.alert-info {
+    background: linear-gradient(135deg, #1e4d8c 0%, #2563eb 100%);
+    color: #dbeafe;
+    border-left: 4px solid #60a5fa;
+    box-shadow: 0 2px 12px rgba(59, 130, 246, 0.25);
+}
+[data-bs-theme="dark"] .flash-alert.alert-warning {
+    background: linear-gradient(135deg, #92400e 0%, #b45309 100%);
+    color: #fef3c7;
+    border-left: 4px solid #fbbf24;
+    box-shadow: 0 2px 12px rgba(245, 158, 11, 0.25);
+}
+[data-bs-theme="dark"] .flash-alert.alert-danger {
+    background: linear-gradient(135deg, #991b1b 0%, #b91c1c 100%);
+    color: #fee2e2;
+    border-left: 4px solid #f87171;
+    box-shadow: 0 2px 12px rgba(239, 68, 68, 0.25);
+}
+[data-bs-theme="dark"] .flash-alert .btn-close {
+    filter: invert(1);
 }
 
 /* Mobile adjustments for flash messages */
@@ -236,8 +290,8 @@
             
             .flash-alert .btn-close {
                 padding: 6px;
-                min-width: 20px;
-                min-height: 20px;
+                min-width: 44px;
+                min-height: 44px;
             }
             
             .flash-alert i {
@@ -337,11 +391,11 @@
             font-size: 0.85rem;
         }
 
-        /* Active nav link - highlighted current page */
+        /* Active nav link - frosted white pill, not a navy block */
         .navbar-nav .nav-link.active {
-            background-color: rgba(255, 255, 255, 0.25) !important;
+            background-color: #f8fafc !important;
             font-weight: 700;
-            color: #ffffff !important;
+            color: #0c4a6e !important;
         }
 
         /* User menu outside container - positioned to appear over page content */
@@ -431,6 +485,14 @@
         /* Navbar container adjustments */
         .navbar > .container-fluid {
             position: relative;
+            overflow: visible;
+        }
+
+        .navbar-account-actions {
+            display: flex;
+            align-items: center;
+            gap: 0.25rem;
+            margin-left: auto;
         }
 
         /* Navbar toggler styling */
@@ -443,15 +505,9 @@
             box-shadow: none;
         }
 
-        /* Desktop User Menu - Outside navbar */
         .desktop-user-menu {
-            position: absolute;
-            right: 2.5rem;
-            top: 0;
-            height: 100%;
             display: flex;
             align-items: center;
-            z-index: 1030;
         }
 
         .desktop-user-menu .dropdown-toggle {
@@ -483,18 +539,15 @@
         }
 
         .desktop-user-menu .dropdown-menu {
-            position: fixed;
-            top: auto;
-            right: 2rem;
-            bottom: auto;
-            transform: translateY(10px);
+            top: 100%;
+            right: 0;
             min-width: 180px;
             padding: 0.5rem 0;
             margin: 0.5rem 0 0;
-            background-color: #ffffff;
+            background-color: var(--surface-raised);
             border-radius: 0.375rem;
             box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
-            border: 1px solid rgba(0, 0, 0, 0.1);
+            border: 1px solid var(--border);
             z-index: 1050;
         }
 
@@ -505,7 +558,7 @@
             padding: 0.625rem 1rem;
             clear: both;
             font-weight: 400;
-            color: #212529;
+            color: var(--text);
             text-align: left;
             text-decoration: none;
             white-space: nowrap;
@@ -514,9 +567,10 @@
             font-size: 0.95rem;
         }
 
-        .desktop-user-menu .dropdown-item:hover {
-            background-color: #f0f0f0;
-            color: #000;
+        .desktop-user-menu .dropdown-item:hover,
+        .desktop-user-menu .dropdown-item:focus-visible {
+            background-color: var(--surface-subtle);
+            color: var(--text);
         }
 
         .desktop-user-menu .dropdown-item i {
@@ -526,6 +580,10 @@
 
         /* Mobile adjustments */
         @media (max-width: 991px) {
+            .navbar-toggler { order: 1; margin-left: auto; }
+            .navbar-account-actions { order: 2; margin-left: 0.25rem; }
+            .navbar-collapse { order: 3; }
+
             .navbar-nav .nav-link {
                 padding: 0.75rem 1rem !important;
                 margin: 2px 0;
@@ -573,7 +631,8 @@
             </span>
             
             {% if request.endpoint not in ['index', 'login'] %}
-            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav"
+                    aria-label="Toggle navigation" aria-controls="navbarNav" aria-expanded="false">
                 <span class="navbar-toggler-icon"></span>
             </button>
             {% endif %}
@@ -603,7 +662,7 @@
                     </li>
                     {% endif %}
                 </ul>
-                
+
                 <!-- User Menu - Inside navbar-collapse for mobile only -->
                 <ul class="navbar-nav d-lg-none">
                     {% if current_user.is_authenticated %}
@@ -613,9 +672,14 @@
                             {{ current_user.name }}
                         </a>
                         <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="userMenu">
-                            <li><a class="dropdown-item" href="{{ url_for('logout') }}">
-                                <i class="fas fa-sign-out-alt me-2"></i> Logout
-                            </a></li>
+                            <li>
+                                <form method="post" action="{{ url_for('logout') }}">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="dropdown-item w-100 text-start">
+                                        <i class="fas fa-sign-out-alt me-2"></i> Logout
+                                    </button>
+                                </form>
+                            </li>
                         </ul>
                     </li>
                     {% elif request.endpoint not in ['index', 'login'] %}
@@ -627,24 +691,41 @@
                     {% endif %}
                 </ul>
             </div>
-        </div>
-        
-        <!-- Desktop User Menu - Outside navbar, only visible on desktop -->
-        {% if current_user.is_authenticated %}
-        <div class="desktop-user-menu d-none d-lg-flex">
-            <div class="dropdown">
-                <button class="btn btn-link nav-link dropdown-toggle" type="button" id="desktopUserMenu" data-bs-toggle="dropdown" aria-expanded="false">
-                    <img src="{{ current_user.picture or url_for('static', filename='img/logo.png') }}" referrerpolicy="no-referrer" onerror="this.src='{{ url_for('static', filename='img/logo.png') }}'" alt="Profile" class="rounded-circle me-1" width="24" height="24" style="object-fit: cover;">
-                                    {{ current_user.name }}
-                                </button>
-                <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="desktopUserMenu">
-                    <li><a class="dropdown-item" href="{{ url_for('logout') }}">
-                        <i class="fas fa-sign-out-alt me-2"></i> Logout
-                    </a></li>
-                </ul>
+
+            <div class="navbar-account-actions">
+                <button class="theme-toggle" type="button" id="themeToggle" data-theme-toggle
+                        aria-label="Switch to dark theme" aria-pressed="false"
+                        title="Switch to dark theme">
+                    <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false">
+                        <circle cx="12" cy="12" r="4"></circle>
+                        <path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41"></path>
+                    </svg>
+                    <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                        <path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5 8.5 8.5 0 1 0 20.5 14.2Z"></path>
+                    </svg>
+                </button>
+                {% if current_user.is_authenticated %}
+                <div class="desktop-user-menu d-none d-lg-flex">
+                    <div class="dropdown">
+                        <button class="btn btn-link nav-link dropdown-toggle" type="button" id="desktopUserMenu" data-bs-toggle="dropdown" aria-expanded="false">
+                            <img src="{{ current_user.picture or url_for('static', filename='img/logo.png') }}" referrerpolicy="no-referrer" onerror="this.src='{{ url_for('static', filename='img/logo.png') }}'" alt="Profile" class="rounded-circle me-1" width="24" height="24" style="object-fit: cover;">
+                            {{ current_user.name }}
+                        </button>
+                        <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="desktopUserMenu">
+                            <li>
+                                <form method="post" action="{{ url_for('logout') }}">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="dropdown-item w-100 text-start">
+                                        <i class="fas fa-sign-out-alt me-2"></i> Logout
+                                    </button>
+                                </form>
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+                {% endif %}
             </div>
         </div>
-        {% endif %}
     </nav>
 
     <!-- Flash Messages - Responsive for all devices -->
@@ -689,35 +770,62 @@
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
     <!-- Custom JS -->
     <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/email-preview.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/actions.js') }}"></script>
     
     <!-- Flash Messages Auto-Dismiss -->
     <script>
     document.addEventListener('DOMContentLoaded', function() {
-        // Auto-dismiss flash messages after 5 seconds
-        const flashAlerts = document.querySelectorAll('.flash-alert');
-        flashAlerts.forEach(function(alert) {
-            setTimeout(function() {
-                // Use Bootstrap's dismiss functionality
-                var bsAlert = new bootstrap.Alert(alert);
-                bsAlert.close();
-            }, 5000);
+        document.querySelectorAll('.flash-alert').forEach(function(alert) {
+            let remaining = 5000;
+            let started = Date.now();
+            let timer = null;
+            let hovered = false;
+            let focused = false;
+
+            function schedule() {
+                started = Date.now();
+                timer = setTimeout(function() {
+                    if (alert.isConnected) new bootstrap.Alert(alert).close();
+                }, remaining);
+            }
+
+            function updateTimer() {
+                if ((hovered || focused) && timer !== null) {
+                    remaining = Math.max(0, remaining - (Date.now() - started));
+                    clearTimeout(timer);
+                    timer = null;
+                } else if (!hovered && !focused && timer === null) {
+                    schedule();
+                }
+            }
+
+            alert.addEventListener('mouseenter', function() { hovered = true; updateTimer(); });
+            alert.addEventListener('mouseleave', function() { hovered = false; updateTimer(); });
+            alert.addEventListener('focusin', function() { focused = true; updateTimer(); });
+            alert.addEventListener('focusout', function() { focused = false; updateTimer(); });
+            schedule();
         });
 
-        // Detect browser timezone and locale, save as cookies (sent with every request)
         function saveTimezone() {
             var tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
             var locale = navigator.language || 'en';
-            var prev = localStorage.getItem('tz');
-            if (prev !== tz) {
+            var previous = localStorage.getItem('tz');
+            var root = document.documentElement;
+            if (previous !== tz || root.dataset.userTimezone !== tz ||
+                    root.dataset.userLocale !== locale.replace('-', '_')) {
                 localStorage.setItem('tz', tz);
-                document.cookie = 'tz=' + encodeURIComponent(tz) + ';path=/;max-age=86400';
-                document.cookie = 'locale=' + encodeURIComponent(locale) + ';path=/;max-age=86400';
-                renderDates();
-            } else {
-                localStorage.setItem('tz', tz);
-                document.cookie = 'tz=' + encodeURIComponent(tz) + ';path=/;max-age=86400';
-                document.cookie = 'locale=' + encodeURIComponent(locale) + ';path=/;max-age=86400';
+                localStorage.setItem('locale', locale);
+                fetch('/set-timezone', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]').content
+                    },
+                    body: JSON.stringify({tz: tz, locale: locale})
+                }).catch(function() {});
             }
+            if (previous !== tz) renderDates();
         }
         saveTimezone();
 

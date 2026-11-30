@@ -27,6 +27,7 @@
     --an-pill-bg:   #ffffff;
     --an-pill-br:   #ced4da;
     --an-pill-fg:   #334155;
+    --an-pill-hover-fg: #0369a1;
     --an-pill-on-bg:#e2e8f0;
     --an-pill-on-br:#94a3b8;
     --an-pill-on-fg:#0f172a;
@@ -35,7 +36,7 @@
     --an-scope-br:  #ced4da;
     --an-track:     #e9ecef;
 }
-@media (prefers-color-scheme: dark) {
+@scope (:root[data-bs-theme="dark"]) {
     :root:not([data-bs-theme="light"]) {
         --an-bg:        #121212;
         --an-surface:   #1e1e1e;
@@ -47,6 +48,7 @@
         --an-pill-bg:   #1e1e1e;
         --an-pill-br:   #3a3a3a;
         --an-pill-fg:   #ced4da;
+        --an-pill-hover-fg: #0ea5e9;
         --an-pill-on-bg:#343a40;
         --an-pill-on-br:#495057;
         --an-pill-on-fg:#f8f9fa;
@@ -60,7 +62,7 @@
     --an-bg:#121212; --an-surface:#1e1e1e; --an-border:#333333;
     --an-text:#ffffff; --an-muted:#adb5bd; --an-grid:rgba(173,181,189,.18);
     --an-shadow:0 2px 4px rgba(0,0,0,.6); --an-pill-bg:#1e1e1e;
-    --an-pill-br:#3a3a3a; --an-pill-fg:#ced4da; --an-pill-on-bg:#343a40;
+    --an-pill-br:#3a3a3a; --an-pill-fg:#ced4da; --an-pill-hover-fg:#0ea5e9; --an-pill-on-bg:#343a40;
     --an-pill-on-br:#495057; --an-pill-on-fg:#f8f9fa; --an-stripe:#262626;
     --an-scope-bg:#262626; --an-scope-br:#3a3a3a; --an-track:#333333;
 }
@@ -113,10 +115,6 @@ body:has(.analytics-page),
 }
 
 /* ── Sticky window bar ───────────────────────────────────────────────── */
-/* Padding raised from 4px to 11px top/bottom on 2026-10-11: the pills were
- * butted straight against the bar's edges with almost no breathing room. The
- * horizontal padding moves with it so the first pill is not flush to the left
- * either. */
 .an-window-sticky {
     position: sticky;
     top: 64px;
@@ -137,21 +135,19 @@ main { overflow-x: clip; }
 .analytics-page { overflow-x: clip; }
 
 .an-window-sticky .btn {
-    font-size: .875rem; font-weight: 600; color: var(--an-pill-fg);
-    /* style.css:741 pins .btn{min-height:44px} as a touch target; 36px is this
-     * project's own .btn-sm value (style.css:767). */
-    min-height: 36px; padding: .35rem 1.1rem;
+    display: inline-flex; align-items: center; justify-content: center; text-align: center;
+    font-size: .875rem; font-weight: 600;
+    min-height: 44px; padding: .35rem 1.1rem;
+    color: var(--an-pill-fg);
     border-radius: 999px; border: 1px solid var(--an-pill-br);
     background: var(--an-pill-bg); line-height: 1.4;
     box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
     transition: background .15s ease, color .15s ease;
 }
-/* btn-group squares touching corners to weld segments; with a gap that reads as
- * a clipped pill, so force every corner round. */
 .an-window-sticky .btn-group > .btn { border-radius: 999px !important; }
 .an-window-sticky .btn + .btn { margin-left: .3rem; }
-.an-window-sticky .btn:hover {
-    background: var(--an-stripe); color: #0ea5e9; border-color: var(--an-pill-on-br);
+.an-window-sticky .btn:hover:not(:disabled):not([aria-busy="true"]) {
+    background: var(--an-stripe); color: var(--an-pill-hover-fg); border-color: var(--an-pill-on-br);
 }
 .an-window-sticky .btn-primary,
 .an-window-sticky .btn-primary:hover {
@@ -159,9 +155,15 @@ main { overflow-x: clip; }
     color: var(--an-pill-on-fg); font-weight: 700;
 }
 .an-scope {
+    display: inline-flex; align-items: center;
     font-size: .8rem; font-weight: 600; color: var(--an-pill-fg);
     background: var(--an-scope-bg); border: 1px solid var(--an-scope-br);
     border-radius: .375rem; padding: .2rem .6rem; white-space: nowrap;
+}
+.an-window-sticky #anScopeLabel {
+    background: var(--an-scope-bg) !important;
+    color: var(--an-pill-fg) !important;
+    border-color: var(--an-scope-br) !important;
 }
 @media (max-width: 767.98px) {
     .an-window-sticky { top: 56px; }
@@ -215,7 +217,7 @@ main { overflow-x: clip; }
     background: #0ea5e9; color: #1e293b; border-bottom: 1px solid #bae6fd;
 }
 .an-head.h-sky h5 { color: #1e293b; }
-.an-head.h-sky small { color: #0c4a6e; opacity: 1; }
+.an-head.h-sky small { color: #083344; opacity: 1; }
 .an-head.h-violet {
     /* Violet gradient (2026-10-11, user choice) for the Category breakdown
      * header. Deliberate exception to the flat-headers rule: both stops are
@@ -226,25 +228,13 @@ main { overflow-x: clip; }
     background: linear-gradient(135deg, #7c3aed, #6d28d9);
 }
 .an-head.h-top5 {
-    /* Top 5 header -- flat #5878c6 (2026-10-11, user-specified hex).
-     * The name tracks the card, not a colour: it was "h-slate" for one pass
-     * and is now a muted blue, so the old name would have been a lie.
-     *
-     * White text measures 4.27:1 here -- just under the 4.5:1 AA target, and
-     * said so rather than silently darkened. This is the same "user named the
-     * exact hex" case as the Total Emails KPI (#0d6efd, 4.50:1), which is also
-     * borderline and was accepted. Dark ink would be WORSE on this band (3.43:1),
-     * so white is the readable choice. A near-identical #4f6fbe clears AA at
-     * 4.83:1 if strict compliance is wanted.
-     *
-     * The subtitle drops its .92 opacity: translucent white over a mid-blue
-     * band blends toward the band and loses contrast, so the solid colour is
-     * what actually reads. */
-    background: #5878c6;
+    /* Near-original blue with AA-safe white text. Child backgrounds stay
+     * transparent so the header reads as one continuous surface. */
+    background: #4f6fbe;
     color: #fff;
 }
-.an-head.h-top5 h5   { color: #fff; }
-.an-head.h-top5 small { color: #fff; opacity: 1; }
+.an-head.h-top5 h5   { color: #fff; background: transparent; }
+.an-head.h-top5 small { color: #fff; background: transparent; opacity: 1; }
 .an-head.h-blue   { background: #1d4ed8; }
 /* h-nav (#2563eb) retired 2026-10-11: the Top 5 header it served now shares the
  * h-violet gradient above, so no markup on this page uses it anymore. The rule
@@ -458,7 +448,7 @@ main { overflow-x: clip; }
     background: #fef3c7; border: 1px solid #fcd34d; color: #92400e;
     border-radius: 8px; padding: .55rem .9rem; font-size: .82rem; margin-bottom: 12px;
 }
-@media (prefers-color-scheme: dark) {
+@scope (:root[data-bs-theme="dark"]) {
     :root:not([data-bs-theme="light"]) .an-coverage {
         background: #422006; border-color: #a16207; color: #fde68a;
     }
@@ -539,7 +529,7 @@ main { overflow-x: clip; }
             <div class="an-kpi k-red">
                 <div class="l">Threats Found</div>
                 <div class="v" id="kpiThreats">{{ analytics.threats_found }}</div>
-                <div class="s">phishing &middot; malware &middot; spam</div>
+                <div class="s" id="kpiThreatsSub">{{ analytics.guard_escalations }} guard escalations &middot; phishing {{ analytics.threat_counts.phishing }} &middot; malware {{ analytics.threat_counts.malware }} &middot; spam {{ analytics.threat_counts.spam }}</div>
             </div>
         </div>
     </div>
@@ -647,14 +637,15 @@ main { overflow-x: clip; }
         <div class="col-12">
             <div class="an-card">
                 <div class="an-head h-top5">
-                    <h5><i class="fas fa-exclamation-circle"></i> Top 5 most urgent &mdash; all categories</h5>
+                    <h5 id="topUrgencyTitle"><i class="fas fa-exclamation-circle"></i> Top 5 most urgent &mdash; all categories</h5>
                     <small>Highest urgency first</small>
                 </div>
                 <div class="an-body">
                     <!-- The whole table hides with its empty state. Leaving the
                         SUBJECT/SENDER/... header above an empty state reads as a
                         broken table rather than as "there are no rows". -->
-                    <div class="table-responsive" id="topUrgencyTable"
+                    <div class="table-responsive" id="topUrgencyTable" tabindex="0" role="region"
+                         aria-labelledby="topUrgencyTitle"
                         {% if not analytics.top_5_high_urgency %}hidden{% endif %}>
                         <table class="an-table fixed-7">
                             <colgroup>
@@ -681,7 +672,7 @@ main { overflow-x: clip; }
                                     <td class="trunc" title="{{ e.subject }}">{{ e.subject }}</td>
                                     <td class="an-muted trunc" title="{{ e.sender }}">{{ e.sender }}</td>
                                     <td><span class="an-cat"><i class="ic fas {{ e.category_icon }}" style="color:{{ e.category_color }}" aria-hidden="true"></i>{{ e.category_label }}</span></td>
-                                    <td class="an-urg"><span class="an-urg-bar u-{{ e.urgency_level|lower }}" style="--pct:{{ e.urgency_score }}%"><i></i><b>{{ e.urgency_score }}</b></span></td>
+                                    <td class="an-urg"><span class="an-urg-bar u-{{ e.urgency_level|lower }}" style="--pct:{{ e.urgency_score }}%" role="progressbar" aria-label="Urgency for {{ e.subject|e }}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ e.urgency_score }}"><i></i><b>{{ e.urgency_score }}</b></span></td>
                                     <td class="c-lvl"><span class="an-lvl l-{{ e.urgency_level|lower }}">{{ e.urgency_level }}</span></td>
                                     <td class="an-muted" style="white-space:nowrap">{{ e.date }}</td>
                                 </tr>
@@ -699,13 +690,11 @@ main { overflow-x: clip; }
         </div>
     </div>
 
+    {% include "_sender_queue.html" %}
 </div>
-
-{% include "_sender_queue.html" %}
 {% endblock %}
 
 {% block extra_scripts %}
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
 (function () {
     'use strict';
@@ -826,7 +815,8 @@ main { overflow-x: clip; }
      * fill can never drift away from its line the way a hand-typed rgba did. */
     var CAT = {
         'Not Spam': '#22c55e', 'Spam': '#ef4444', 'Phishing': '#ff0800',
-        'Malware': '#6f42c1', 'Promotion': '#f97316', 'Newsletter': '#0ea5e9'
+        'Malware': '#6f42c1', 'Promotion': '#f97316', 'Newsletter': '#0ea5e9',
+        'Unclassified': '#64748b'
     };
 
     function hexToRgba(hex, a) {
@@ -899,7 +889,8 @@ main { overflow-x: clip; }
     }
 
     var LABEL = { legitimate: 'Not Spam', spam: 'Spam', phishing: 'Phishing',
-                  malware: 'Malware', promotion: 'Promotion', newsletter: 'Newsletter' };
+                  malware: 'Malware', promotion: 'Promotion', newsletter: 'Newsletter',
+                  unclassified: 'Unclassified' };
 
     var riskChart = null, mixChart = null;
 
@@ -1047,7 +1038,9 @@ main { overflow-x: clip; }
                     '" aria-hidden="true"></i>' + esc(l) + '</span></td>' +
                 '<td class="num"><b>' + n + '</b></td>' +
                 '<td class="num">' + pct.toFixed(1) + '%</td>' +
-                '<td><div class="an-track"><i style="width:' + widthFor(pct) +
+                '<td><div class="an-track" role="progressbar" aria-label="' + esc(l) +
+                    ' share" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' +
+                    pct.toFixed(1) + '"><i style="width:' + widthFor(pct) +
                     '%;background:' + (CAT[l] || '#888') + '"></i></div></td>' +
             '</tr>';
         }).join('');
@@ -1208,7 +1201,9 @@ main { overflow-x: clip; }
         'Malware':    { icon: 'fa-virus',
                         tip: 'Messages carrying malicious content or attachments.' },
         'Phishing':   { icon: 'fa-skull-crossbones',
-                        tip: 'Credential-stealing or fraudulent mail. Treat as hostile.' }
+                        tip: 'Credential-stealing or fraudulent mail. Treat as hostile.' },
+        'Unclassified': { icon: 'fa-circle-question',
+                          tip: 'Stored mail without a recognised classifier category. Not counted as a threat.' }
     };
 
     /* Risk bands. The RANGES are the app's own, from risk_level_for_score() at
@@ -1394,8 +1389,9 @@ main { overflow-x: clip; }
                     '" aria-hidden="true"></i>' +
                     esc(e.category_label || e.category || '') + '</span></td>' +
                 '<td class="an-urg"><span class="an-urg-bar u-' + esc(lvl) +
-                    '" style="--pct:' + score + '%"><i></i><b>' + score +
-                    '</b></span></td>' +
+                    '" style="--pct:' + score + '%" role="progressbar" aria-label="Urgency for ' +
+                    esc(e.subject || 'selected email') + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' +
+                    score + '"><i></i><b>' + score + '</b></span></td>' +
                 '<td class="c-lvl"><span class="an-lvl l-' + esc(lvl) + '">' +
                     esc(e.urgency_level || '') + '</span></td>' +
                 '<td class="an-muted" style="white-space:nowrap">' +
@@ -1436,6 +1432,11 @@ main { overflow-x: clip; }
         setText('kpiSafeSub', empty ? '0% of inbox' : data.safe_pct + '% of inbox');
         setText('kpiUrgency', empty ? 0 : data.avg_urgency);
         setText('kpiThreats', empty ? 0 : data.threats_found);
+        var threatCounts = empty ? {} : (data.threat_counts || data.category_counts || {});
+        setText('kpiThreatsSub', (empty ? 0 : (data.guard_escalations || 0))
+            + ' guard escalations · phishing ' + (threatCounts.phishing || 0)
+            + ' · malware ' + (threatCounts.malware || 0)
+            + ' · spam ' + (threatCounts.spam || 0));
         setText('anScopeLabel',
             (data.window === 'scan' && data.scope_label)
                 ? 'for ' + data.scope_label
@@ -1540,87 +1541,4 @@ main { overflow-x: clip; }
 })();
 </script>
 
-<script>
-// The sender queue selects domains but acts on the emails behind them.
-(function () {
-    const section = document.querySelector('.sender-queue');
-    if (!section) return;
-    const state = section.querySelector('[data-bulk-state]');
-    const review = section.querySelector('[data-bulk-review]');
-    const buttons = Array.from(section.querySelectorAll('[data-bulk-action], [data-review-selected]'));
-    const boxes = () => Array.from(section.querySelectorAll('.sender-select:checked'));
-    let pending = {action: 'label', target: 'THREAT'};
-
-    function post(path, body) {
-        return fetch(path, {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
-            body: JSON.stringify(body)
-        }).then(response => response.json().then(data => ({ok: response.ok, data: data})));
-    }
-
-    function refresh() {
-        const n = boxes().length;
-        state.textContent = n ? n + ' domain(s) selected' : 'Select domains to enable actions';
-        buttons.forEach(btn => { btn.disabled = n === 0; });
-    }
-
-    section.addEventListener('change', function (e) {
-        if (e.target && e.target.classList.contains('sender-select')) refresh();
-    });
-
-    function openReview(action, target) {
-        const selected = boxes();
-        if (!selected.length) return;
-        pending = {action: action, target: action === 'block_sender' ? selected[0].dataset.domain : (target || selected[0].dataset.domain)};
-        post('/actions/review', {
-            email_id: selected[0].value.split(',')[0], action: pending.action,
-            target: pending.target
-        }).then(result => {
-            review.hidden = false;
-            review.textContent = selected.length + ' domain(s): ' +
-                ((result.data.review && result.data.review.consequences) || 'Action requires consent.');
-            const confirm = document.createElement('button');
-            confirm.type = 'button';
-            confirm.className = 'action-btn action-danger';
-            confirm.textContent = 'Consent and run';
-            confirm.addEventListener('click', () => runSelected(selected, confirm));
-            review.appendChild(confirm);
-        }).catch(() => { review.hidden = false; review.textContent = 'Review failed. Try again.'; });
-    }
-
-    function runSelected(selected, button) {
-        button.disabled = true;
-        button.textContent = 'Applying…';
-        let done = 0, failed = 0, lastReason = '';
-        selected.forEach(box => box.value.split(',').filter(Boolean).forEach(emailId => {
-            post('/actions/consent', {
-                email_id: emailId, action: pending.action,
-                target: pending.target, reason: 'Sender queue review'
-            }).then(consent => {
-                if (!consent.ok || !consent.data.token) throw new Error('consent');
-                return post('/actions/execute', {token: consent.data.token});
-            }).then(result => {
-                if (result.ok && result.data.ok) done += 1;
-                else { failed += 1; lastReason = (result.data && result.data.reason) || 'action failed'; }
-            }).catch(error => { failed += 1; lastReason = error.message || 'action failed'; }).finally(() => {
-                const total = selected.reduce((n, b) => n + b.value.split(',').filter(Boolean).length, 0);
-                if (done + failed === total) {
-                    review.textContent = done + ' action(s) applied' + (failed ? ', ' + failed + ' failed: ' + lastReason : '.');
-                    button.disabled = false;
-                    button.textContent = 'Consent and run';
-                    refresh();
-                }
-            });
-        }));
-    }
-
-    const reviewButton = section.querySelector('[data-review-selected]');
-    if (reviewButton) reviewButton.addEventListener('click', () => openReview('label', 'THREAT'));
-    buttons.filter(b => b.hasAttribute('data-bulk-action')).forEach(btn => {
-        btn.addEventListener('click', () => openReview(btn.dataset.bulkAction, btn.dataset.bulkTarget || ''));
-    });
-    refresh();
-})();
-</script>
 {% endblock %}

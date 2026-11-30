@@ -1,26 +1,42 @@
 {# Shared bulk action bar for Results and Analytics. Light toolbar that sits
    inside the same card as the table. Nothing executes until review + consent. #}
 {% set blocked = 'disabled' if not selected_count or not write_access else '' %}
-<div class="bulk-toolbar bulk-action-bar" data-bulk-bar>
-  <span class="bulk-action-state" data-bulk-state>
-    {% if not write_access %}
-      Write access required
-    {% elif not selected_count %}
-      Select emails to enable actions
-    {% else %}
-      {{ selected_count }} email(s) selected
-    {% endif %}
-  </span>
+{% set show_ai_summary = show_ai_summary|default(false) %}
+{% set ai_blocked = 'disabled' if not selected_count else '' %}
+<div class="bulk-toolbar bulk-action-bar" data-bulk-bar role="group"
+     aria-label="Bulk mailbox actions"
+     data-write-access="{{ 'true' if write_access else 'false' }}"
+     data-block-scope="{{ block_scope|default('senders') }}">
+  <div class="bulk-toolbar-main">
+    <label class="bulk-select-all">
+      <input type="checkbox" data-bulk-select-all aria-label="Select all {{ 'domains' if block_scope == 'domains' else 'emails' }}">
+      Select all
+    </label>
+    <span class="bulk-action-state" data-bulk-state>
+      {% if not write_access %}
+        Write access required for mailbox actions
+      {% elif not selected_count %}
+        Select emails to enable actions
+      {% else %}
+        {{ selected_count }} email(s) selected
+      {% endif %}
+    </span>
 
-  <div class="bulk-toolbar-actions">
-    <button type="button" class="btn btn-sm btn-outline-primary" data-bulk-action="label" data-bulk-target="THREAT" {{ blocked|safe }}>Label as threat</button>
-    <button type="button" class="btn btn-sm btn-outline-primary" data-bulk-action="quarantine" data-bulk-target="INBOX" {{ blocked|safe }}>Quarantine</button>
-    <button type="button" class="btn btn-sm btn-outline-primary" data-bulk-action="block_sender" {{ blocked|safe }}>Block sender</button>
-    <button type="button" class="btn btn-sm btn-outline-danger" data-bulk-action="delete" {{ blocked|safe }}>Delete (24h)</button>
-    <button type="button" class="btn btn-sm btn-primary" data-review-selected {{ blocked|safe }}>Review selected</button>
-    {% if not write_access %}
-      <button type="button" class="btn btn-sm btn-warning" data-action="reconnect">Reconnect</button>
-    {% endif %}
+    <div class="bulk-toolbar-actions">
+      <button type="button" class="btn btn-sm btn-outline-primary" data-bulk-action="quarantine" data-bulk-target="INBOX" {{ blocked|safe }}>Move to Spam</button>
+      <button type="button" class="btn btn-sm btn-outline-primary" data-bulk-action="block_sender" {{ blocked|safe }}>Block sender</button>
+      <button type="button" class="btn btn-sm btn-outline-danger" data-bulk-action="delete" {{ blocked|safe }}>Delete (24h)</button>
+      {% if show_ai_summary %}
+      <button type="button" class="btn btn-sm btn-outline-primary bulk-ai-summarize" data-bulk-explain {{ ai_blocked|safe }}><i class="fas fa-wand-magic-sparkles me-1" aria-hidden="true"></i>AI Summarize</button>
+      {% endif %}
+    </div>
   </div>
-  <span class="bulk-review" data-bulk-review hidden></span>
+  <div class="bulk-review" data-bulk-review role="status" aria-live="polite" hidden></div>
+  {% if show_ai_summary %}
+  <div class="bulk-ai-results" data-bulk-ai-results hidden>
+    <progress class="bulk-ai-progress" data-bulk-ai-progress max="5" value="0" aria-label="AI summary generation progress" hidden></progress>
+    <p class="bulk-ai-status mb-2" data-bulk-ai-status role="status" aria-live="polite"></p>
+    <div data-bulk-ai-list></div>
+  </div>
+  {% endif %}
 </div>

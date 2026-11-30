@@ -9,7 +9,7 @@
    Scan jumps to a different page. Set once, here, because the filter dropdowns
    need it too and they sit above the pager. #}
 {% set pag_endpoint = 'last_scan_page' if is_last_scan else 'results_page' %}
-{% from "_email_row_macro.html" import email_row, email_card %}
+{% from "_email_row_macro.html" import email_row, email_card, category_badge %}
 
 {# Icon, label and colour per category, and per sort. Hoisted to the top because
    BOTH the pager (which names the active category) and the filter controls
@@ -281,18 +281,27 @@
                            drop Promotion and Newsletter: those are commercial, and
                            the is_spam field counts them as threats. #}
                         <div class="btn-group btn-group-sm filter-buttons">
-                            <a data-ajax-nav data-filter-link data-keep="view" class="btn btn-light text-dark fw-bold{% if current_view == 'all' %} active{% endif %}"
+                            <a data-ajax-nav data-filter-link data-keep="view" class="btn btn-light text-dark fw-bold{% if current_view == 'all' %} active{% endif %}"{% if current_view == 'all' %} aria-current="page"{% endif %}
                                href="{{ url_for(pag_endpoint, category=current_category, sort=current_sort, scope=current_scope, view='all') }}">All</a>
-                            <a data-ajax-nav data-filter-link data-keep="view" class="btn btn-light text-danger fw-bold{% if current_view == 'threat' %} active{% endif %}"
+                            <a data-ajax-nav data-filter-link data-keep="view" class="btn btn-light text-danger fw-bold{% if current_view == 'threat' %} active{% endif %}"{% if current_view == 'threat' %} aria-current="page"{% endif %}
                                href="{{ url_for(pag_endpoint, category=current_category, sort=current_sort, scope=current_scope, view='threat') }}">Threats</a>
-                            <a data-ajax-nav data-filter-link data-keep="view" class="btn btn-light text-success fw-bold{% if current_view == 'safe' %} active{% endif %}"
+                            <a data-ajax-nav data-filter-link data-keep="view" class="btn btn-light text-success fw-bold{% if current_view == 'safe' %} active{% endif %}"{% if current_view == 'safe' %} aria-current="page"{% endif %}
                                href="{{ url_for(pag_endpoint, category=current_category, sort=current_sort, scope=current_scope, view='safe') }}">Safe</a>
                         </div>
                     </div>
                 </div>
                 {% set selected_count = 0 %}
                 {% set write_access = action_write_access %}
+                {% set show_ai_summary = true %}
                 {% include "_bulk_action_bar.html" %}
+                <details id="actionHistory" class="action-history-panel" hidden>
+                    <summary id="actionHistorySummary" class="action-history-summary">
+                        <i class="fas fa-chevron-right action-history-caret" aria-hidden="true"></i>
+                        <span>Recent mailbox actions</span>
+                        <span class="action-history-count" id="actionHistoryCount" hidden>0</span>
+                    </summary>
+                    <div id="actionHistoryBody" class="action-history-list" aria-live="polite"></div>
+                </details>
                 <div class="card-body p-0">
                     <!-- Mobile Card Grid View (shown on mobile) -->
                     <div class="email-card-grid d-md-none">
@@ -335,37 +344,37 @@
                 <div class="card-footer" style="background-color: #e9ecef;">
                     <div class="row text-center">
                         <div class="col-md-2">
-                            <small class="text-success">
+                            <small class="footer-category footer-category-legitimate">
                                 <i class="fas fa-check-circle"></i>
                                 <strong>Not Spam:</strong> {{ summary.categories.legitimate }}
                             </small>
                         </div>
                         <div class="col-md-2">
-                            <small class="text-orange">
+                            <small class="footer-category footer-category-promotion">
                                 <i class="fas fa-bullhorn"></i>
                                 <strong>Promotion:</strong> {{ summary.categories.promotion }}
                             </small>
                         </div>
                         <div class="col-md-2">
-                            <small class="text-dark-red">
+                            <small class="footer-category footer-category-phishing">
                                 <i class="fas fa-skull-crossbones"></i>
                                 <strong>Phishing:</strong> {{ summary.categories.phishing }}
                             </small>
                         </div>
                         <div class="col-md-2">
-                            <small class="text-purple">
+                            <small class="footer-category footer-category-malware">
                                 <i class="fas fa-virus"></i>
                                 <strong>Malware:</strong> {{ summary.categories.malware }}
                             </small>
                         </div>
                         <div class="col-md-2">
-                            <small class="category-newsletter">
+                            <small class="footer-category footer-category-newsletter">
                                 <i class="fas fa-newspaper"></i>
                                 <strong>Newsletter:</strong> {{ summary.categories.newsletter }}
                             </small>
                         </div>
                         <div class="col-md-2">
-                            <small class="text-danger">
+                            <small class="footer-category footer-category-spam">
                                 <i class="fas fa-exclamation-triangle"></i>
                                 <strong>Spam:</strong> {{ summary.categories.spam }}
                             </small>
@@ -389,9 +398,12 @@
                         No emails were found to analyze. Make sure your Gmail account has emails 
                         and try running the analysis again.
                     </p>
-                    <a href="{{ url_for('analyze_emails') }}" class="btn btn-primary">
-                        <i class="fas fa-play"></i> Run Analysis
-                    </a>
+                    <form action="{{ url_for('analyze_emails') }}" method="post" class="d-inline">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-primary">
+                            <i class="fas fa-play"></i> Run Analysis
+                        </button>
+                    </form>
                 </div>
             </div>
         </div>
@@ -722,6 +734,8 @@
     border: 1px solid rgba(0, 0, 0, 0.12);
     transition: all 0.15s ease;
 }
+.filter-buttons .btn.text-danger { color: #b91c1c !important; }
+.filter-buttons .btn.text-success { color: #15803d !important; }
 
 .filter-buttons .btn:first-child {
     border-radius: 8px 0 0 8px;
@@ -994,6 +1008,14 @@
     min-width: 58px;
     padding: .5rem .4rem;
 }
+/* These rows render the compact category/urgency variants. Match the risk
+   pill's measured geometry here so all three badge columns read alike. */
+#emailTableWrap .cell-align .category-badge,
+#emailTableWrap .cell-align .urgency-badge {
+    min-width: 58px;
+    padding: .5rem .4rem;
+    font-size: .85rem;
+}
 /* 1rem of side padding across seven columns was 224px of pure gutter. */
 #emailTableWrap .table td { padding: 1rem .4rem; }
 
@@ -1102,7 +1124,7 @@
     --rs-shadow:    0 2px 4px rgba(0, 0, 0, .1);
 }
 
-@media (prefers-color-scheme: dark) {
+@scope (:root[data-bs-theme="dark"]) {
     :root:not([data-bs-theme="light"]) {
         --rs-bg:      #121212;
         --rs-surface: #1e1e1e;
@@ -1133,7 +1155,7 @@ body:has(.results-page),
    The surface comes from .card (now themed). What still needs help is the
    label text, and .text-active is defined nowhere in this project, so it
    inherits the body colour and was unreadable on a light card. */
-@media (prefers-color-scheme: dark) {
+@scope (:root[data-bs-theme="dark"]) {
     /* SURFACE: deliberately no rule here. This used to set
        background-color: var(--rs-surface), and because a template's <style>
        loads AFTER style.css it silently beat the global rule -- measured
@@ -1156,7 +1178,7 @@ body:has(.results-page),
 [data-bs-theme="dark"] .results-page .text-active { color: var(--rs-muted) !important; }
 
 /* ── Category Distribution card ────────────────────────────────────────── */
-@media (prefers-color-scheme: dark) {
+@scope (:root[data-bs-theme="dark"]) {
     :root:not([data-bs-theme="light"]) .category-item {
         /* Shorthand on purpose. results.html:527 sets a `background` GRADIENT,
            and a gradient paints as background-image over background-color --
@@ -1209,24 +1231,11 @@ body:has(.results-page),
     border-left-color: #0d6efd;
 }
 
-/* ── Analysis tile palette — base (light). Top level on purpose: nesting this
-   inside the dark media query left the tiles white with background-image:none
-   in light mode. Measured, then moved. ──────────────────────────────────── */
-.is-tile-danger, .is-tile-spam, .is-tile-phishing { --tile-a:#fee2e2; --tile-b:#fecaca; }
-.is-tile-warning { --tile-a:#fef3c7; --tile-b:#fde68a; }
-.is-tile-success, .is-tile-legitimate { --tile-a:#d1fae5; --tile-b:#a7f3d0; }
-.is-tile-info, .is-tile-newsletter { --tile-a:#dbeafe; --tile-b:#bfdbfe; }
-.is-tile-purple, .is-tile-malware { --tile-a:#ede9fe; --tile-b:#c4b5fd; }
-.is-tile-promotion { --tile-a:#fed7aa; --tile-b:#fdba74; }
-
-.is-tile-danger, .is-tile-warning, .is-tile-success, .is-tile-info,
-.is-tile-purple, .is-tile-spam, .is-tile-phishing, .is-tile-malware,
-.is-tile-newsletter, .is-tile-promotion, .is-tile-legitimate {
-    background: linear-gradient(135deg, var(--tile-a) 0%, var(--tile-b) 100%);
-}
+/* Analysis tile paints are owned by static/css/style.css. The template only
+   supplies structure so later inline rules cannot reintroduce gradients. */
 
 /* ── Email Analysis Details: selects, table, chips ─────────────────────── */
-@media (prefers-color-scheme: dark) {
+@scope (:root[data-bs-theme="dark"]) {
     :root:not([data-bs-theme="light"]) .card-header .form-select,
     :root:not([data-bs-theme="light"]) .card-header .form-select-sm {
         background-color: var(--rs-surface);
@@ -1380,9 +1389,11 @@ body:has(.results-page),
     background-color: var(--rs-stripe); border-color: #4a4a4a;
 }
 [data-bs-theme="dark"] .results-page .btn-group .btn-light.text-dark { color: var(--rs-text) !important; }
+[data-bs-theme="dark"] .results-page .filter-buttons .btn.text-danger { color: #fca5a5 !important; }
+[data-bs-theme="dark"] .results-page .filter-buttons .btn.text-success { color: #6ee7b7 !important; }
 [data-bs-theme="dark"] .results-page .btn-group .btn-light.active {
-    background-color: rgba(255, 255, 255, .22);
-    border-color: rgba(255, 255, 255, .78);
+    background-color: #1d4ed8;
+    border-color: #60a5fa;
     color: #ffffff !important;
     box-shadow: 0 0 0 1px rgba(255, 255, 255, .28) inset;
 }
@@ -1422,7 +1433,7 @@ body:has(.results-page),
         #modalContent, NOT direct children of .modal-body. A `.modal-body >`
         combinator therefore never matched either of them.
 */
-@media (prefers-color-scheme: dark) {
+@scope (:root[data-bs-theme="dark"]) {
     :root:not([data-bs-theme="light"]) #emailViewModal .modal-content,
     :root:not([data-bs-theme="light"]) #emailViewModal .modal-body,
     :root:not([data-bs-theme="light"]) #emailViewModal .modal-footer,
@@ -1445,49 +1456,16 @@ body:has(.results-page),
         color: var(--rs-text) !important;
     }
 
-    /* The four Security Analysis tiles are tinted by JS (tileTint), which can
-       only pick a dark fill when the OS is dark. Everything drawn ON those fills
-       has to follow, and none of it can stay at its light value:
-         - the "Category" / "Risk Score" / "Urgency" / "Confidence" captions
-           carry an INLINE color:#374151, i.e. dark grey on a dark fill;
-         - .text-success is #198754, about 1.9:1 on the #102c1d success fill;
-         - .progress keeps Bootstrap's #e9ecef track, a bright bar behind the
-           severity fill.
-       Severity hues are kept, only lightened to the 200-300 step so the meaning
-       survives the change of background. */
-    :root:not([data-bs-theme="light"]) #emailViewModal #modalAnalysisSection small[d-block] {
-        color: #9ca3af !important;
-    }
-    :root:not([data-bs-theme="light"]) #emailViewModal #modalAnalysisSection .text-danger { color: #fca5a5 !important; }
-    :root:not([data-bs-theme="light"]) #emailViewModal #modalAnalysisSection .text-warning { color: #fcd34d !important; }
-    :root:not([data-bs-theme="light"]) #emailViewModal #modalAnalysisSection .text-success { color: #6ee7b7 !important; }
-    :root:not([data-bs-theme="light"]) #emailViewModal #modalAnalysisSection .progress {
-        background-color: #333333 !important;
-    }
-
-    /* ── Analysis tile palette, owned by CSS ───────────────────────────────
-       applyTileTint() sets is-tile-<severity> and nothing else, so a theme
-       switch repaints from the media query below with no script running. This
-       is the replacement for the 22 JS gradient literals that used to live in
-       TILE_TINTS, which were unreachable by CSS and immune to a live flip.
-
-       NOTE: the base (light) palette must NOT sit inside this dark query. It
-       did on the first attempt, and the measured result was a white tile with
-       background-image:none in light mode -- the gradient simply did not exist
-       outside dark. The base palette is at top level, further down. */
-    [data-bs-theme="dark"] .is-tile-danger,
-    [data-bs-theme="dark"] .is-tile-spam,
-    [data-bs-theme="dark"] .is-tile-phishing { --tile-a:#3a1616; --tile-b:#2a1212; }
-    [data-bs-theme="dark"] .is-tile-warning { --tile-a:#35290f; --tile-b:#261e0c; }
-    [data-bs-theme="dark"] .is-tile-success,
-    [data-bs-theme="dark"] .is-tile-legitimate { --tile-a:#102c1d; --tile-b:#0d2116; }
-    [data-bs-theme="dark"] .is-tile-info,
-    [data-bs-theme="dark"] .is-tile-newsletter { --tile-a:#14243a; --tile-b:#101a2b; }
-    [data-bs-theme="dark"] .is-tile-purple,
-    [data-bs-theme="dark"] .is-tile-malware { --tile-a:#241f3d; --tile-b:#1b1730; }
-    [data-bs-theme="dark"] .is-tile-promotion { --tile-a:#3a2412; --tile-b:#2a1a0f; }
+    /* Tile fills, captions, icons, values and progress paints live in the
+       external stylesheet. Keep only non-tile modal theming here. */
     :root:not([data-bs-theme="light"]) #emailViewModal .text-muted,
     :root:not([data-bs-theme="light"]) #emailViewModal small { color: var(--rs-muted) !important; }
+    /* Match email_view.html: the four captions use the tile's own text token.
+       The generic small rule above is more specific and must be beaten. */
+    :root:not([data-bs-theme="light"]) #emailViewModal #modalAnalysisSection .row.g-3 small.fw-bold,
+    :root:not([data-bs-theme="light"]) #emailViewModal #riskScoreCard .card-body > small.fw-bold {
+        color: var(--tile-text) !important;
+    }
 
     /* The AI summary strip is a pale blue gradient inline; on a dark panel it
        needs a dark tint, and a flat fill because a colour alone would not
@@ -1540,13 +1518,12 @@ body:has(.results-page),
 }
 [data-bs-theme="dark"] #emailViewModal .text-dark,
 [data-bs-theme="dark"] #emailViewModal h6 { color: var(--rs-text) !important; }
-[data-bs-theme="dark"] #emailViewModal #modalAnalysisSection small[d-block] { color: #9ca3af !important; }
-[data-bs-theme="dark"] #emailViewModal #modalAnalysisSection .text-danger { color: #fca5a5 !important; }
-[data-bs-theme="dark"] #emailViewModal #modalAnalysisSection .text-warning { color: #fcd34d !important; }
-[data-bs-theme="dark"] #emailViewModal #modalAnalysisSection .text-success { color: #6ee7b7 !important; }
-[data-bs-theme="dark"] #emailViewModal #modalAnalysisSection .progress { background-color: #333333 !important; }
 [data-bs-theme="dark"] #emailViewModal .text-muted,
 [data-bs-theme="dark"] #emailViewModal small { color: var(--rs-muted) !important; }
+[data-bs-theme="dark"] #emailViewModal #modalAnalysisSection .row.g-3 small.fw-bold,
+[data-bs-theme="dark"] #emailViewModal #riskScoreCard .card-body > small.fw-bold {
+    color: var(--tile-text) !important;
+}
 [data-bs-theme="dark"] #emailViewModal .alert-info {
     background: rgba(59, 130, 246, .18) !important;
     color: #dbeafe !important; border-color: rgba(59, 130, 246, .4) !important;
@@ -1722,7 +1699,10 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         document.querySelectorAll('.filter-buttons a').forEach(function (a) {
             var v = new URL(a.href).searchParams.get('view') || 'all';
-            a.classList.toggle('active', v === params.view);
+            var active = v === params.view;
+            a.classList.toggle('active', active);
+            if (active) a.setAttribute('aria-current', 'page');
+            else a.removeAttribute('aria-current');
         });
         document.querySelectorAll('.category-filter-dropdown .dropdown-item').forEach(function (a) {
             var c = new URL(a.href).searchParams.get('category') || 'all';
@@ -1797,6 +1777,7 @@ document.addEventListener('DOMContentLoaded', function() {
             updateCountLine(data.meta, params, data.cat_meta);
             updateLabels(params, data.cat_meta);
             rewireFilterLinks(params);
+            document.dispatchEvent(new CustomEvent('spamprotection:fragmentloaded'));
 
             // ── History rule ──────────────────────────────────────────────
             // Filters (category, sort, All/Threats/Safe) REPLACE the current
@@ -1969,7 +1950,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 <div id="modalError" class="text-center py-5 d-none">
                     <i class="fas fa-exclamation-circle text-danger fa-3x mb-3"></i>
                     <h5 class="text-danger">Failed to load email</h5>
-                    <p class="text-muted" id="modalErrorMessage">An error occurred while loading the email.</p>
+                    <p class="text-muted" id="modalErrorMessage" role="status" aria-live="polite" aria-atomic="true">An error occurred while loading the email.</p>
                     <button class="btn btn-outline-primary" onclick="retryLoadEmail()">
                         <i class="fas fa-redo me-1"></i> Try Again
                     </button>
@@ -2021,7 +2002,7 @@ document.addEventListener('DOMContentLoaded', function() {
                                         <div class="mb-2">
                                             <i class="fas fa-tag fa-2x" id="categoryIcon"></i>
                                         </div>
-                                        <small class="d-block fw-bold" style="color: #374151;">Category</small>
+                                        <small class="d-block fw-bold">Category</small>
                                         <span class="fw-bold fs-4" id="modalCategory">-</span>
                                     </div>
                                 </div>
@@ -2033,10 +2014,12 @@ document.addEventListener('DOMContentLoaded', function() {
                                         <div class="mb-2">
                                             <i class="fas fa-exclamation-triangle fa-2x" id="riskScoreIcon"></i>
                                         </div>
-                                        <small class="d-block fw-bold" style="color: #374151;">Risk Score</small>
+                                        <small class="d-block fw-bold">Risk Score</small>
                                         <span class="fw-bold fs-4" id="modalRiskScore">-</span>
                                         <div class="progress mt-2" style="height: 6px; border-radius: 3px;">
-                                            <div class="progress-bar" id="riskScoreBar" role="progressbar" style="width: 0%; border-radius: 3px;"></div>
+                                            <div class="progress-bar" id="riskScoreBar" role="progressbar"
+                                                 aria-label="Risk score" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
+                                                 style="width: 0%; border-radius: 3px;"></div>
                                         </div>
                                     </div>
                                 </div>
@@ -2048,7 +2031,7 @@ document.addEventListener('DOMContentLoaded', function() {
                                         <div class="mb-2">
                                             <i class="fas fa-bolt fa-2x" id="urgencyIcon"></i>
                                         </div>
-                                        <small class="d-block fw-bold" style="color: #374151;">Urgency</small>
+                                        <small class="d-block fw-bold">Urgency</small>
                                         <span class="fw-bold fs-4" id="modalUrgency">-</span>
                                     </div>
                                 </div>
@@ -2060,20 +2043,28 @@ document.addEventListener('DOMContentLoaded', function() {
                                         <div class="mb-2">
                                             <i class="fas fa-chart-line fa-2x" id="confidenceIcon"></i>
                                         </div>
-                                        <small class="d-block fw-bold" style="color: #374151;">Confidence</small>
+                                        <small class="d-block fw-bold">Confidence</small>
                                         <span class="fw-bold fs-4" id="modalConfidence">-</span>
                                         <div class="progress mt-2" style="height: 6px; border-radius: 3px;">
-                                            <div class="progress-bar" id="confidenceBar" role="progressbar" style="width: 0%; border-radius: 3px;"></div>
+                                            <div class="progress-bar" id="confidenceBar" role="progressbar"
+                                                 aria-label="Classifier confidence" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
+                                                 style="width: 0%; border-radius: 3px;"></div>
                                         </div>
                                     </div>
                                 </div>
                             </div>
                         </div>
-                        <div class="mt-3" id="modalExplanationRow" style="display: none;">
-                            <div class="alert alert-info mb-0 py-2 px-3 border-0" style="border-radius: 10px; background: linear-gradient(135deg, #dbeafe 0%, #bfdbfe 100%);">
-                                <span class="badge me-1" style="font-size: 13px; vertical-align: middle; background-color: #2563EB; color: #fff;">AI</span> <span id="modalExplanation" style="font-size: 14px; color: #1e293b; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word;">-</span>
-                            </div>
+                        <div class="mt-3" id="modalExplanationRow" hidden>
+                            {% set modal = true %}
+                            {% set ai_available = false %}
+                            {% set explanation_summary = '' %}
+                            {% set email_id = '' %}
+                            {% include "_explanation_panel.html" %}
                         </div>
+                    </div>
+
+                    <div class="p-4 pt-0">
+                        <div id="modalSignalPanel" class="signal-panel" data-signal-panel></div>
                     </div>
                     
                     <!-- Email Body Section - No separate scroll, uses modal scroll -->
@@ -2183,20 +2174,9 @@ document.addEventListener('DOMContentLoaded', function() {
 
 #modalBodyContainer iframe {
     width: 100%;
-    min-height: 200px;
     border: none;
     background: #ffffff;
-    overflow: hidden !important;
     display: block;
-}
-
-/* CRITICAL: Force iframe internal content to not scroll */
-#modalBodyContainer iframe html,
-#modalBodyContainer iframe body {
-    overflow: hidden !important;
-    height: auto;
-    margin: 0;
-    padding: 0;
 }
 
 #modalBodyContainer pre {
@@ -2208,10 +2188,12 @@ document.addEventListener('DOMContentLoaded', function() {
     color: #111827;
 }
 
-/* Badge styling in modal */
+/* Modal risk badge uses the same scoped geometry as the Results table pill. */
 #modalBadges .badge {
-    font-size: 0.75rem;
-    padding: 4px 8px;
+    min-width: 85px;
+    padding: .5rem .4rem;
+    font-size: .85rem;
+    line-height: 1.2;
 }
 
 /* Hide navbar when modal is open */
@@ -2545,7 +2527,10 @@ body.modal-open .navbar {
 // Email Modal Functions
 let currentEmailId = null;
 let emailModalInstance = null;
+let emailModalTrigger = null;
 let currentEmailUrl = null;
+let emailRequestController = null;
+let emailRequestSequence = 0;
 
 // Open email in new tab using window.open (sets window.opener)
 function openInNewTab() {
@@ -2554,21 +2539,49 @@ function openInNewTab() {
     }
 }
 
+function emailModalInvoker(event) {
+    const target = event && event.target;
+    const direct = target && target.closest
+        ? target.closest('a[data-email-id], .email-card-grid a[href*="/email/"]') : null;
+    if (direct) return direct;
+    const row = target && target.closest ? target.closest('.email-row') : null;
+    const rowLink = row ? row.querySelector('.email-subject-link') : null;
+    return rowLink || (document.activeElement && document.activeElement !== document.body
+        ? document.activeElement : null);
+}
+
+function emailModalFocusable() {
+    const modal = document.getElementById('emailViewModal');
+    if (!modal) return [];
+    return Array.from(modal.querySelectorAll(
+        'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])'
+    )).filter(function (element) {
+        return !element.disabled && element.getAttribute('aria-hidden') !== 'true' &&
+            !element.closest('[hidden], .d-none') && element.getClientRects().length > 0;
+    });
+}
+
 // Open email in modal
 function openEmailModal(emailId, event) {
     if (event) {
         event.preventDefault();
     }
-    
+
+    const modalElement = document.getElementById('emailViewModal');
+    if (!modalElement.classList.contains('show')) {
+        emailModalTrigger = emailModalInvoker(event);
+    }
     currentEmailId = emailId;
+    currentEmailUrl = null;
+    document.getElementById('modalSubject').textContent = 'Loading...';
+    document.getElementById('modalViewFullBtn').disabled = true;
     
     // Save current scroll position BEFORE opening modal
     const scrollY = window.scrollY;
     document.body.dataset.savedScrollY = scrollY;
     
-    // Show modal
-    const modalElement = document.getElementById('emailViewModal');
-    emailModalInstance = new bootstrap.Modal(modalElement);
+    // Reuse Bootstrap's instance so its focus and backdrop state stay singular.
+    emailModalInstance = bootstrap.Modal.getOrCreateInstance(modalElement);
     
     // Disable body scroll when modal opens (for all devices)
     document.body.style.overflow = 'hidden';
@@ -2593,11 +2606,38 @@ function openEmailModal(emailId, event) {
 document.addEventListener('DOMContentLoaded', function() {
     const emailModal = document.getElementById('emailViewModal');
     if (emailModal) {
-        // Use capture phase to ensure we handle the event first
-        emailModal.addEventListener('hidden.bs.modal', function(e) {
-            // Prevent any default behavior
-            e.preventDefault();
-            e.stopPropagation();
+        emailModal.addEventListener('shown.bs.modal', function () {
+            const close = emailModal.querySelector('.btn-close-modal');
+            if (close) close.focus({preventScroll: true});
+        });
+
+        emailModal.addEventListener('keydown', function (event) {
+            if (event.key !== 'Tab') return;
+            const focusable = emailModalFocusable();
+            if (!focusable.length) {
+                event.preventDefault();
+                return;
+            }
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            const active = document.activeElement;
+            if (event.shiftKey && (active === first || !emailModal.contains(active))) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && (active === last || !emailModal.contains(active))) {
+                event.preventDefault();
+                first.focus();
+            }
+        });
+
+        emailModal.addEventListener('hidden.bs.modal', function () {
+            emailRequestSequence += 1;
+            if (emailRequestController) emailRequestController.abort();
+            currentEmailId = null;
+            currentEmailUrl = null;
+            const preview = document.getElementById('modalBodyContainer');
+            if (preview && preview._previewCleanup) preview._previewCleanup();
+            if (preview) preview.replaceChildren();
             
             // Re-enable body scroll (for all devices) - NO PAGE REFRESH
             document.body.style.overflow = '';
@@ -2613,10 +2653,13 @@ document.addEventListener('DOMContentLoaded', function() {
                 top: parseInt(savedScrollY),
                 behavior: 'instant'  // This makes it instant with no animation
             });
-            
-            // Ensure no page refresh happens
-            return false;
-        }, true); // Use capture phase
+
+            const trigger = emailModalTrigger;
+            emailModalTrigger = null;
+            requestAnimationFrame(function () {
+                if (trigger && trigger.isConnected) trigger.focus({preventScroll: true});
+            });
+        });
         
         // Also prevent any form submissions or link clicks that might cause refresh
         emailModal.addEventListener('submit', function(e) {
@@ -2635,31 +2678,57 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 
 // Load email content via AJAX
-function loadEmailContent(emailId) {
-    fetch('/email/' + emailId, {
-        method: 'GET',
-        headers: {
-            'X-Requested-With': 'XMLHttpRequest',
-            'Content-Type': 'application/json'
+async function loadEmailContent(emailId) {
+    const sequence = ++emailRequestSequence;
+    if (emailRequestController) emailRequestController.abort();
+    const controller = new AbortController();
+    emailRequestController = controller;
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+    }, 25000);
+    try {
+        const response = await fetch('/email/' + encodeURIComponent(emailId), {
+            method: 'GET',
+            headers: {'X-Requested-With': 'XMLHttpRequest'},
+            signal: controller.signal
+        });
+        if (!response.ok) {
+            let message = 'Failed to load email. Please try again.';
+            try {
+                const payload = await response.json();
+                message = payload.error || message;
+            } catch (error) {
+                message = 'Email service returned HTTP ' + response.status + '.';
+            }
+            throw new Error(message);
         }
-    })
-    .then(response => response.json())
-    .then(data => {
-        if (data.error) {
-            showModalError(data.error);
-            return;
+        if (!(response.headers.get('content-type') || '').includes('application/json')) {
+            throw new Error('Email service returned an unexpected response.');
         }
-        
+        const data = await response.json();
+        if (sequence !== emailRequestSequence || currentEmailId !== emailId) return null;
+        if (data.error) throw new Error(data.error);
+        if (!data.email || !data.analysis) throw new Error('Email response was incomplete.');
         renderEmailContent(data);
-    })
-    .catch(error => {
-        console.error('Error loading email:', error);
-        showModalError('Failed to load email. Please check your connection and try again.');
-    });
+        return data;
+    } catch (error) {
+        if (error.name === 'AbortError' && !timedOut) return null;
+        if (sequence !== emailRequestSequence || currentEmailId !== emailId) return null;
+        showModalError(timedOut
+            ? 'Loading took too long. Please try again.'
+            : error.message || 'Failed to load email. Please check your connection and try again.');
+        return null;
+    } finally {
+        clearTimeout(timeout);
+        if (emailRequestController === controller) emailRequestController = null;
+    }
 }
 
 // Show modal error
 function showModalError(message) {
+    document.getElementById('modalSubject').textContent = 'Email details';
     document.getElementById('modalLoading').classList.add('d-none');
     document.getElementById('modalError').classList.remove('d-none');
     document.getElementById('modalErrorMessage').textContent = message;
@@ -2679,11 +2748,6 @@ function renderEmailContent(data) {
     const email = data.email;
     const analysis = data.analysis;
     
-    console.log('Email data received:', email); // Debug log
-    console.log('Body type:', email.body_type); // Debug log
-    console.log('Body HTML length:', email.body_html ? email.body_html.length : 0); // Debug log
-    console.log('Body text length:', email.body_text ? email.body_text.length : 0); // Debug log
-    
     // Hide loading, show content
     document.getElementById('modalLoading').classList.add('d-none');
     document.getElementById('modalContent').classList.remove('d-none');
@@ -2697,15 +2761,22 @@ function renderEmailContent(data) {
     
     if (analysis.category_info) {
         const categoryBadge = document.createElement('span');
-        categoryBadge.className = 'badge bg-' + getCategoryColor(analysis.category) + ' me-1';
-        categoryBadge.innerHTML = '<i class="fas fa-' + analysis.category_info.icon + ' me-1"></i> ' + ((analysis.category_info && analysis.category_info.display_name) || analysis.category || 'Unknown');
+        categoryBadge.className = 'category-badge category-badge-' + getCategoryColor(analysis.category) + ' me-1';
+        const categoryIcon = document.createElement('i');
+        const iconName = categoryIcons[getCategoryColor(analysis.category)] || 'tag';
+        categoryIcon.className = 'fas fa-' + iconName + ' me-1';
+        categoryBadge.appendChild(categoryIcon);
+        categoryBadge.appendChild(document.createTextNode(' ' +
+            ((analysis.category_info && analysis.category_info.display_name) || analysis.category || 'Unknown')));
         badgesContainer.appendChild(categoryBadge);
     }
     
     if (analysis.risk_level) {
         const riskBadge = document.createElement('span');
-        riskBadge.className = 'badge bg-' + getRiskColor(analysis.risk_level);
-        riskBadge.innerHTML = 'Risk: ' + analysis.risk_level;
+        riskBadge.className = 'badge bg-' + getRiskColor(analysis.risk_level)
+            + ' d-flex align-items-center justify-content-center';
+        riskBadge.textContent = getRiskEmoji(analysis.risk_level) + ' '
+            + analysis.risk_level;
         badgesContainer.appendChild(riskBadge);
     }
     
@@ -2722,6 +2793,7 @@ function renderEmailContent(data) {
     
     // Update analysis section with creative card styling
     const riskScore = analysis.risk_score || 0;
+    const riskLevel = analysis.risk_level || 'Low';
     document.getElementById('modalRiskScore').textContent = riskScore;
     
     // Risk Score Card styling
@@ -2731,12 +2803,12 @@ function renderEmailContent(data) {
     
     const riskScoreEl = document.getElementById('modalRiskScore');
     
-    if (riskScore >= 70) {
+    if (riskLevel === 'High') {
         applyTileTint(riskScoreCard, 'danger');
         riskScoreIcon.className = 'fas fa-exclamation-triangle fa-2x text-danger';
         riskScoreBar.className = 'progress-bar bg-danger';
         riskScoreEl.className = 'fw-bold fs-4 text-danger';
-    } else if (riskScore >= 40) {
+    } else if (riskLevel === 'Medium') {
         applyTileTint(riskScoreCard, 'warning');
         riskScoreIcon.className = 'fas fa-exclamation-triangle fa-2x text-warning';
         riskScoreBar.className = 'progress-bar bg-warning';
@@ -2748,11 +2820,13 @@ function renderEmailContent(data) {
         riskScoreEl.className = 'fw-bold fs-4 text-success';
     }
     riskScoreBar.style.width = riskScore + '%';
+    riskScoreBar.setAttribute('aria-valuenow', riskScore);
     
     // Confidence Card
     const confidence = analysis.confidence ? Math.round(analysis.confidence) : 0;
     document.getElementById('modalConfidence').textContent = confidence + '%';
     document.getElementById('confidenceBar').style.width = confidence + '%';
+    document.getElementById('confidenceBar').setAttribute('aria-valuenow', confidence);
     
     const confidenceCard = document.getElementById('confidenceCard');
     const confidenceIcon = document.getElementById('confidenceIcon');
@@ -2807,380 +2881,35 @@ function renderEmailContent(data) {
     categorySpan.textContent = categoryDisplay;
     
     const categoryColor = getCategoryColor(category);
-    const colorVar = `var(--color-${categoryColor})`;
     applyTileTint(categoryCard, categoryColor);
     categoryIcon.className = 'fas fa-' + (categoryIcons[categoryColor] || 'tag') + ' fa-2x';
-    categoryIcon.style.color = colorVar;
     categorySpan.className = 'fw-bold fs-4';
-    categorySpan.style.color = colorVar;
     
-    if (analysis.explanation_summary) {
-        document.getElementById('modalExplanationRow').style.display = 'block';
-        document.getElementById('modalExplanation').textContent = analysis.explanation_summary;
-    } else {
-        document.getElementById('modalExplanationRow').style.display = 'none';
-    }
+    const explanationRow = document.getElementById('modalExplanationRow');
+    const explanationPanel = document.getElementById('modalExplanationPanel');
+    const explanationBody = document.getElementById('modalExplanation');
+    const explanationUnavailable = explanationPanel.querySelector('.explanation-unavailable');
+    const explanationAvailable = analysis.ai_available !== false && Boolean(analysis.explanation_summary);
+    explanationPanel.dataset.emailId = email.id;
+    explanationBody.textContent = explanationAvailable ? analysis.explanation_summary : '';
+    explanationBody.hidden = !explanationAvailable;
+    explanationUnavailable.hidden = explanationAvailable;
+    explanationRow.hidden = false;
     
-// Update email body using sandboxed iframe for complete style isolation
     const bodyContainer = document.getElementById('modalBodyContainer');
-
-    // Create iframe for complete style isolation
-    const iframe = document.createElement('iframe');
-    iframe.id = 'emailBodyIframe';
-    iframe.style.cssText = 'width: 100%; border: none; display: block;';
-    iframe.sandbox = 'allow-same-origin'; // Allow same-origin for styling but NO scripts/forms
-
-    // Clear container and add iframe
-    bodyContainer.innerHTML = '';
-    bodyContainer.appendChild(iframe);
-
-    // Per-email image-consent state. Each email starts with its remote images
-    // hidden, exactly as it would arrive in Gmail.
-    window._emailBodyIframe = iframe;
     const consentBar = document.getElementById('imgConsentBar');
     const consentNote = document.getElementById('imgConsentNote');
     if (consentBar) {
         consentBar.classList.add('d-none');
-        // d-none wins over the inline display:flex, so clear it when showing.
         consentBar.style.display = 'none';
     }
     if (consentNote) consentNote.textContent = 'Loading them tells the sender you opened this message.';
+    SpamProtection.emailPreview.mount(bodyContainer, email);
+    SpamProtection.emailPreview.renderSignals(
+        document.getElementById('modalSignalPanel'), analysis.risk_breakdown || {}, email.id);
 
-    if (email.body_type === 'html' && email.body_html) {
-        // Sanitize HTML - strip dangerous elements.
-        //
-        // <style> is deliberately KEPT (but its contents scrubbed). It used to be
-        // deleted outright, which is why marketing emails rendered as an
-        // unstyled grey wall instead of looking like they do in Gmail: the
-        // sender's brand font, button colours, background blocks and layout all
-        // live in those <style> blocks. Gmail honours them, so we do too --
-        // inside the sandboxed iframe, where they cannot reach this page.
-        var sanitized = sanitizeBodyHtml(email.body_html);
-
-        // Write sanitized HTML into iframe with overflow hidden on internal document
-        const iframeDoc = iframe.contentDocument || iframe.contentWindow.document;
-        iframeDoc.open();
-        iframeDoc.write(`
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <meta charset="UTF-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                <style>
-                    /* Gmail-like defaults ONLY. Deliberately no global reset:
-                       the old "* { margin:0; padding:0 }" rule was flattening the
-                       sender's own layout, which is why the email looked nothing
-                       like Gmail.
-                       NOTE: no backticks in this comment -- this whole block sits
-                       inside a JS template literal, where a backtick would close
-                       the string. (That is what broke this page earlier.) */
-                    html { -webkit-text-size-adjust: 100%; }
-                    /* Theme-aware page. These are FALLBACKS only -- the sender's
-                       own rules still win, so an email that sets its own white
-                       background still renders white, exactly as it would in
-                       Gmail. What this fixes is the default: an email with no
-                       background of its own used to force a white slab into the
-                       middle of a dark modal. color-scheme also makes the
-                       iframe's scrollbar and any native control follow. */
-                    html { color-scheme: light dark; }
-                    body {
-                        margin: 0;
-                        background: #fff;
-                        color: #202124;                 /* Gmail's body text grey */
-                        font-family: Arial, Helvetica, sans-serif;
-                        font-size: 14px;                 /* Gmail's reading size */
-                        line-height: 1.5;
-                        padding: 16px;
-                        word-wrap: break-word;
-                        overflow-wrap: break-word;
-                    }
-                    @media (prefers-color-scheme: dark) {
-                        html { color-scheme: dark; }
-                        body { background: #121212; color: #e5e7eb; }
-                        a { color: #7dd3fc; }
-                    }
-                    /* Images and tables scale down on narrow screens but are
-                       otherwise left alone -- Gmail does not shrink every
-                       element to 100%, it scales oversized media. */
-                    img { max-width: 100%; height: auto; }
-                    table { max-width: 100%; border-collapse: collapse; }
-                    a { color: #1155cc; }             /* Gmail's link blue */
-                    /* Let the sender's own <style> rules win: these are
-                       fallbacks, not overrides. */
-                </style>
-            </head>
-            <body>${sanitized}</body>
-            </html>
-        `);
-        iframeDoc.close();
-
-        // Calculate height robustly as content/images/fonts load
-        scheduleIframeResize(iframe);
-    } else if (email.body_text) {
-        // Plain text email - use iframe too for consistency
-        const iframeDoc = iframe.contentDocument || iframe.contentWindow.document;
-        iframeDoc.open();
-        iframeDoc.write(`
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <meta charset="UTF-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                <style>
-                    /* Plain-text fallback: same Gmail look as the HTML branch so
-                       the modal does not jump when the two are compared. */
-                    html { -webkit-text-size-adjust: 100%; }
-                    body {
-                        margin: 0;
-                        background: #fff;
-                        color: #202124;
-                        font-family: Arial, Helvetica, sans-serif;
-                        font-size: 14px;
-                        line-height: 1.5;
-                        padding: 16px;
-                        white-space: pre-wrap;
-                        word-wrap: break-word;
-                        overflow-wrap: break-word;
-                    }
-                </style>
-            </head>
-            <body>${email.body_text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</body>
-            </html>
-        `);
-        iframeDoc.close();
-
-        // Calculate height robustly as content/images/fonts load
-        scheduleIframeResize(iframe);
-    } else {
-        // No content
-        const iframeDoc = iframe.contentDocument || iframe.contentWindow.document;
-        iframeDoc.open();
-        iframeDoc.write(`
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <meta charset="UTF-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                <style>
-                    * { margin: 0; padding: 0; box-sizing: border-box; }
-                    html, body { 
-                        overflow: hidden !important; 
-                        height: auto !important;
-                        max-height: none !important;
-                        min-height: 100%;
-                    }
-                    body { 
-                        color: #999; 
-                        font-size: 13px; 
-                        line-height: 1.4; 
-                        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; 
-                        background: #fff; 
-                        text-align: center; 
-                    }
-                </style>
-            </head>
-            <body><div style="padding: 40px 20px;"><i class="fas fa-inbox" style="font-size: 48px; color: #ddd; margin-bottom: 12px; display: block;"></i>No content available</div></body>
-            </html>
-        `);
-        iframeDoc.close();
-
-        // Calculate height robustly
-        scheduleIframeResize(iframe);
-    }
-
-    // Update "Open in New Tab" URL
-    currentEmailUrl = '/email/' + email.id;
-}
-
-// Set the email iframe height to fit its content exactly (no clipping)
-function resizeEmailIframe(iframe) {
-    try {
-        const doc = iframe.contentDocument || iframe.contentWindow.document;
-        if (!doc || !doc.body) return;
-        const height = Math.max(
-            doc.body.scrollHeight,
-            doc.documentElement.scrollHeight,
-            doc.body.offsetHeight,
-            doc.documentElement.offsetHeight,
-            200
-        );
-        iframe.style.height = height + 'px';
-    } catch (e) {
-        /* ignore cross-origin / timing errors */
-    }
-}
-
-// Robust auto-resize: recalculate height as images/fonts/late layout settle.
-// Fixes the "only half content on first open" bug (images not yet loaded when
-// the single requestAnimationFrame measurement ran; cached on the 2nd open).
-/* Sanitize an email's HTML before it goes into the preview iframe.
- *
- * Kept in its own function, NOT inline in updateEmailModal(): the surrounding
- * iframe document is written through a JS template literal, and a literal
- * </style> inside a regular expression terminates that template string early --
- * which is exactly the SyntaxError that broke this page before.
- *
- * <style> blocks are PRESERVED (with their dangerous contents scrubbed). They
- * used to be deleted outright, which stripped the sender's brand font, button
- * colours and background blocks, so marketing emails rendered as an unstyled
- * grey wall instead of like Gmail. Inside the sandboxed iframe they cannot
- * reach the host page.
- */
-function sanitizeBodyHtml(html) {
-    if (!html) return '';
-    var STYLE_BLOCK = new RegExp('<style\\\\b([^>]*)>([\\\\s\\\\S]*?)<\\\\/style>', 'gi');
-    return String(html)
-        .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-        .replace(/\son\w+=(["'][^"']*["']|[^\s>]+)/gi, '')
-        .replace(/href=["']javascript:[^"']*["']/gi, 'href="#"')
-        .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
-        .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, '')
-        .replace(/<embed\b[^>]*\/?>/gi, '')
-        .replace(/<link\b[^>]*rel=["']stylesheet[^>]*>/gi, '')
-        .replace(STYLE_BLOCK, function (m, attrs, css) {
-            var safe = String(css)
-                .replace(/@import[^;]*;?/gi, '')
-                .replace(/url\s*\(\s*["']?\s*(?:javascript|vbscript|data:text\/html)[^)]*\)/gi, 'none')
-                .replace(/expression\s*\(/gi, '(')
-                .replace(/(-moz-binding|behaviou?r)\s*:[^;}]*/gi, '');
-            var cleanAttrs = String(attrs).replace(/\son\w+=(["'][^"']*["']|[^\s>]+)/gi, '');
-            return '<style' + cleanAttrs + '>' + safe + '</style>';
-        })
-        .replace(/<img\b([^>]*)>/gi, function (m, attrs) {
-            // Gmail does not load remote images until you click "Display
-            // images", because an <img> is a tracking pixel: it tells the
-            // sender your IP, user agent and that you opened the mail. We match
-            // that instead of loosening the CSP to img-src *.
-            //
-            // Remote src -> parked in data-gmail-src with a 1x1 transparent
-            // placeholder. Inline data: images and cid: attachments are left
-            // alone (they are not beacons -- cid: resolves server-side).
-            var src = /src\s*=\s*(["'])(.*?)\1/i.exec(attrs);
-            if (!src) return m;
-            var url = src[2].trim();
-            var isRemote = /^https?:/i.test(url);
-            if (!isRemote) return m;
-
-            var upgraded = url.replace(/^http:\/\//i, 'https://');
-            var rest = attrs.replace(/\ssrc\s*=\s*(["']).*?\1/i, '');
-            return '<img' + rest +
-                   ' src="' + BLOCKED_IMG_SRC + '"' +
-                   ' data-gmail-src="' + upgraded.replace(/"/g, '&quot;') + '"' +
-                   (/\salt\s*=/i.test(attrs) ? '' : ' alt=""') +
-                   ' style="max-width:100%;height:auto" data-gmail-blocked="1">';
-        });
-}
-
-/* 1x1 fully transparent GIF -- stands in for a blocked remote image. */
-var BLOCKED_IMG_SRC =
-    'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-
-/* Restore any images the user has consented to load (Gmail's "Display images"). */
-function revealBlockedImages(iframe) {
-    try {
-        var doc = iframe.contentDocument || iframe.contentWindow.document;
-        if (!doc) return 0;
-        var blocked = doc.querySelectorAll('img[data-gmail-src]');
-        blocked.forEach(function (img) {
-            img.src = img.getAttribute('data-gmail-src');
-            // Drop the parked URL too, not just the flag -- countBlockedImages()
-            // keys off data-gmail-src, so leaving it behind made the consent
-            // bar reappear over an email whose images had already loaded.
-            img.removeAttribute('data-gmail-src');
-            img.removeAttribute('data-gmail-blocked');
-        });
-        return blocked.length;
-    } catch (e) { return 0; }
-}
-
-function countBlockedImages(iframe) {
-    try {
-        var doc = iframe.contentDocument || iframe.contentWindow.document;
-        if (!doc) return 0;
-        return doc.querySelectorAll('img[data-gmail-src]').length;
-    } catch (e) { return 0; }
-}
-
-/* Show the "Images are hidden in this email" bar iff the rendered document
- * still has parked remote images. Once the reader opts in, the attribute is
- * gone and the bar hides itself. */
-function updateImageConsent(iframe) {
-    const bar = document.getElementById('imgConsentBar');
-    if (!bar || !iframe) return;
-    const n = countBlockedImages(iframe);
-    if (n > 0) {
-        bar.classList.remove('d-none');
-        bar.style.display = 'flex';
-    } else {
-        bar.classList.add('d-none');
-        bar.style.display = 'none';
-    }
-}
-
-/* Wire the opt-in button once the DOM is ready. */
-document.addEventListener('DOMContentLoaded', function () {
-    const btn = document.getElementById('displayImagesBtn');
-    if (!btn) return;
-    btn.addEventListener('click', function () {
-        const iframe = window._emailBodyIframe;
-        const n = revealBlockedImages(iframe);
-        const note = document.getElementById('imgConsentNote');
-        if (note) {
-            note.textContent = n > 0
-                ? n + ' image' + (n === 1 ? '' : 's') + ' loading.'
-                : 'No remote images in this email.';
-        }
-        const bar = document.getElementById('imgConsentBar');
-        if (bar) { bar.classList.add('d-none'); bar.style.display = 'none'; }
-        if (iframe) scheduleIframeResize(iframe);
-    });
-});
-
-function scheduleIframeResize(iframe) {
-    if (!iframe) return;
-
-    // Immediate layout pass
-    requestAnimationFrame(() => resizeEmailIframe(iframe));
-
-    // After iframe + all resources finish loading
-    iframe.addEventListener('load', () => resizeEmailIframe(iframe));
-
-    // Recompute as each image inside loads (primary fix)
-    try {
-        const doc = iframe.contentDocument || iframe.contentWindow.document;
-        if (doc) {
-            const imgs = doc.querySelectorAll('img');
-            imgs.forEach(function (img) {
-                img.addEventListener('load', () => resizeEmailIframe(iframe));
-                img.addEventListener('error', () => resizeEmailIframe(iframe));
-            });
-        }
-    } catch (e) { /* ignore */ }
-
-    // Delayed fallbacks for slow resources / late reflow / modal transition
-    setTimeout(() => resizeEmailIframe(iframe), 300);
-    setTimeout(() => resizeEmailIframe(iframe), 800);
-
-    // Show Gmail's "Images are hidden" bar only when there is something to
-    // reveal. Re-checked on the same schedule as the resize, because the doc
-    // may not be parsed yet on the first pass.
-    updateImageConsent(iframe);
-    setTimeout(() => updateImageConsent(iframe), 300);
-    setTimeout(() => updateImageConsent(iframe), 800);
-
-    // Continuous tracking so height always matches content (Gmail-like)
-    try {
-        if (window.ResizeObserver && iframe.contentDocument && iframe.contentDocument.body) {
-            const ro = new ResizeObserver(() => resizeEmailIframe(iframe));
-            ro.observe(iframe.contentDocument.body);
-        } else {
-            let ticks = 0;
-            const iv = setInterval(() => {
-                resizeEmailIframe(iframe);
-                if (++ticks > 20) clearInterval(iv);
-            }, 200);
-        }
-    } catch (e) { /* ignore */ }
+    currentEmailUrl = '/email/' + encodeURIComponent(email.id);
+    document.getElementById('modalViewFullBtn').disabled = false;
 }
 
 // Helper functions for colors and emojis - MATCHING RESULTS PAGE EXACTLY
@@ -3216,33 +2945,19 @@ function getRiskColor(riskLevel) {
     return colors[legacy[riskLevel] || riskLevel] || 'secondary';
 }
 
-/* Severity tint for the four Security Analysis tiles.
- *
- * These used to be inline literals -- sixteen of them, all pale -- so on a dark
- * panel the modal showed four glowing pastel blocks, the brightest thing on the
- * page. Severity is only known here in JS, so CSS cannot choose the colour per
- * state; the theme has to be read here instead.
- *
- * The dark set keeps the same hue but drops the lightness, because a pale fill
- * needs dark text and a dark fill needs light text. The text colours that go
- * with these are handled in CSS under #modalAnalysisSection -- Bootstrap's
- * .text-success (#198754) on a #102c1d fill is about 1.8:1, so it cannot stay.
- */
-/* Applies a severity tint WITHOUT baking a colour into style.background.
- *
- * The first version returned a literal gradient and the caller assigned it to
- * el.style.background. That is a write into the inline style, and inline styles
- * are not reactive to prefers-color-scheme -- so switching the OS theme left
- * the tiles showing the OLD palette until the page was reloaded, which is the
- * bug this rewrite exists to remove.
- *
- * Instead the element gets a severity CLASS and CSS owns the palette through
- * --tile-a / --tile-b, which the dark media query overrides. Media queries are
- * live, so a theme switch repaints with no script involvement at all.
- */
+function getRiskEmoji(riskLevel) {
+    const emojis = { 'High': '🔴', 'Medium': '⚠️', 'Low': '🟢' };
+    const legacy = { 'Critical': 'High', 'Very Low': 'Low' };
+    return emojis[legacy[riskLevel] || riskLevel] || '❓';
+}
+
+/* Apply only a semantic class to each Security Analysis tile. The external
+ * stylesheet owns the exact solid category/severity fill, foreground, progress
+ * track and progress bar in both themes; no color is written to inline styles. */
 const TILE_SEVERITIES = ['danger', 'warning', 'success', 'info', 'purple',
                          'spam', 'phishing', 'malware',
-                         'newsletter', 'promotion', 'legitimate'];
+                         'newsletter', 'promotion', 'legitimate',
+                         'low', 'medium', 'high'];
 
 function applyTileTint(el, severity) {
     if (!el) return;
@@ -3251,12 +2966,6 @@ function applyTileTint(el, severity) {
         el.classList.remove('is-tile-' + s);
     });
     el.classList.add('is-tile-' + key);
-}
-
-function getRiskTextColor(riskScore) {
-    if (riskScore >= 61) return 'danger';
-    if (riskScore >= 41) return 'warning';
-    return 'success';
 }
 
 function getUrgencyColor(urgencyLevel) {
@@ -3379,7 +3088,7 @@ function refreshAsyncAnalysis() {
 
     fetch('/api/start_analysis', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: SpamProtection.headers('POST', true),
         signal: controller.signal
     })
     .then(response => {
@@ -3474,7 +3183,10 @@ function showAnalysisModal() {
                         </div>
                         <div class="mb-4 px-2">
                             <div class="progress" style="height: 35px; border-radius: 20px; background: linear-gradient(90deg, #e0e7ff 0%, #f0f9ff 100%); box-shadow: inset 0 2px 4px rgba(0,0,0,0.1); overflow: hidden;">
-                                <div id="analysisProgressBar" class="progress-bar" role="progressbar" style="width: 0%; border-radius: 20px; background: linear-gradient(90deg, #0ea5e9 0%, #06b6d4 50%, #22c55e 100%); box-shadow: 0 4px 15px rgba(14, 165, 233, 0.4); transition: width 0.3s ease-out; position: relative; overflow: hidden;">
+                                <div id="analysisProgressBar" class="progress-bar"
+                                     role="progressbar" aria-label="Inbox analysis progress"
+                                     aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
+                                     style="width: 0%; border-radius: 20px; background: linear-gradient(90deg, #0ea5e9 0%, #06b6d4 50%, #22c55e 100%); box-shadow: 0 4px 15px rgba(14, 165, 233, 0.4); transition: width 0.3s ease-out; position: relative; overflow: hidden;">
                                     <span id="analysisProgressText" class="fw-bold d-flex align-items-center justify-content-center h-100" style="text-shadow: 0 1px 2px rgba(0,0,0,0.2); font-size: 1rem;">0%</span>
                                 </div>
                             </div>
@@ -3571,7 +3283,8 @@ async function cancelAnalysis() {
     if (analysisPollingInterval) { clearInterval(analysisPollingInterval); analysisPollingInterval = null; }
     if (analysisTimerInterval) { clearInterval(analysisTimerInterval); analysisTimerInterval = null; }
     try {
-        await fetch(`/api/cancel_analysis/${taskId}`, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+        await fetch(`/api/cancel_analysis/${taskId}`, {
+            method: 'POST', headers: SpamProtection.headers('POST') });
     } catch (err) { console.error('Cancel API call failed:', err); }
     hideAnalysisModal();
     resetAnalysisButton();
@@ -3596,108 +3309,6 @@ document.addEventListener('DOMContentLoaded', function() {
         else { localStorage.removeItem('rateLimitCooldown'); }
     }
 });
-</script>
-
-<script>
-// Bulk actions never execute from a selection alone. Review shows the
-// consequence; consent and execute happen only after the Confirm click.
-(function () {
-    const bar = document.querySelector('[data-bulk-bar]');
-    if (!bar) return;
-    const state = bar.querySelector('[data-bulk-state]');
-    const review = bar.querySelector('[data-bulk-review]');
-    const buttons = Array.from(bar.querySelectorAll('[data-bulk-action], [data-review-selected]'));
-    const boxes = () => Array.from(document.querySelectorAll('.action-select:checked'));
-    let pending = {action: 'label', target: 'THREAT', confirmText: ''};
-
-    function post(path, body) {
-        return fetch(path, {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
-            body: JSON.stringify(body)
-        }).then(response => response.json().then(data => ({ok: response.ok, data: data})));
-    }
-
-    function refresh() {
-        const n = boxes().length;
-        state.textContent = n ? n + ' email(s) selected' : 'Select emails to enable actions';
-        buttons.forEach(btn => { btn.disabled = n === 0; });
-    }
-
-    document.addEventListener('change', function (e) {
-        if (e.target && e.target.classList.contains('action-select')) refresh();
-    });
-
-    function openReview(action, target) {
-        const selected = boxes();
-        if (!selected.length) return;
-        pending = {
-            action: action,
-            target: action === 'block_sender' ? (selected[0].dataset.sender || '') : (target || ''),
-            confirmText: ''
-        };
-        post('/actions/review', {
-            email_id: selected[0].value, action: pending.action,
-            target: pending.target || selected[0].value
-        }).then(result => {
-            review.hidden = false;
-            const consequence = (result.data.review && result.data.review.consequences) || 'Action requires consent.';
-            review.textContent = selected.length + ' email(s): ' + consequence;
-            const confirm = document.createElement('button');
-            confirm.type = 'button';
-            confirm.className = 'action-btn action-danger';
-            confirm.textContent = action === 'delete' ? 'Type DELETE to confirm' : 'Consent and run';
-            confirm.addEventListener('click', () => runSelected(selected, confirm));
-            review.appendChild(confirm);
-        }).catch(() => {
-            review.hidden = false;
-            review.textContent = 'Review failed. Try again.';
-        });
-    }
-
-    function runSelected(selected, button) {
-        button.disabled = true;
-        button.textContent = 'Applying…';
-        const confirmText = pending.action === 'delete' ? window.prompt('Type DELETE to schedule deletion') || '' : '';
-        if (pending.action === 'delete' && confirmText !== 'DELETE') {
-            button.disabled = false;
-            button.textContent = 'Type DELETE to confirm';
-            review.textContent = 'Cancelled. No emails were changed.';
-            return;
-        }
-        let done = 0;
-        let failed = 0;
-        let lastReason = '';
-        selected.forEach(box => {
-            post('/actions/consent', {
-                email_id: box.value, action: pending.action,
-                target: pending.target || box.value, reason: 'Bulk review'
-            }).then(consent => {
-                if (!consent.ok || !consent.data.token) throw new Error('consent');
-                return post('/actions/execute', {
-                    token: consent.data.token, confirm_text: confirmText
-                });
-            }).then(result => {
-                if (result.ok && result.data.ok) done += 1;
-                else { failed += 1; lastReason = (result.data && result.data.reason) || 'action failed'; }
-            }).catch(error => { failed += 1; lastReason = error.message || 'action failed'; }).finally(() => {
-                if (done + failed === selected.length) {
-                    review.textContent = done + ' action(s) applied' + (failed ? ', ' + failed + ' failed: ' + lastReason : '.');
-                    button.disabled = false;
-                    button.textContent = 'Consent and run';
-                    refresh();
-                }
-            });
-        });
-    }
-
-    bar.querySelector('[data-review-selected]').addEventListener('click', () => openReview('label', 'THREAT'));
-    buttons.filter(b => b.hasAttribute('data-bulk-action')).forEach(btn => {
-        btn.addEventListener('click', () => openReview(
-            btn.dataset.bulkAction, btn.dataset.bulkTarget || ''));
-    });
-    refresh();
-})();
 </script>
 
 {% endblock %}

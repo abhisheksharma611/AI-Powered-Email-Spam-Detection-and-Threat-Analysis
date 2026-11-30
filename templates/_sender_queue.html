@@ -1,6 +1,6 @@
 {# Repeated-sender review queue, built from the same card/table pattern as the
    other Analytics panels. Selection acts only after review and consent. #}
-<div class="row mb-4 g-3 sender-queue">
+<div class="row mt-3 mb-4 g-3 sender-queue">
   <div class="col-12">
     <div class="an-card">
       <div class="an-head h-sky">
@@ -9,7 +9,8 @@
       </div>
       <div class="an-body">
         {% set selected_count = 0 %}
-        {% set write_access = write_access %}
+        {% set write_access = action_write_access %}
+        {% set block_scope = 'domains' %}
         {% include "_bulk_action_bar.html" %}
 
         {% if sender_queue %}
@@ -28,11 +29,15 @@
               <tbody>
               {% for row in sender_queue %}
                 <tr>
-                  <td><input type="checkbox" class="sender-select"
+                  <td>
+                    <label class="sender-select-label" title="Select {{ row.domain }}">
+                      <input type="checkbox" class="sender-select"
                              value="{{ row.email_ids|join(',') }}"
                              data-sender-queue
                              data-domain="{{ row.domain }}"
-                             aria-label="Select {{ row.domain }}"></td>
+                             aria-label="Select {{ row.domain }}">
+                    </label>
+                  </td>
                   <td class="mono">{{ row.domain }}</td>
                   <td class="num">{{ row.count }}</td>
                   <td class="num">{{ row.threat_count }}</td>
@@ -49,7 +54,6 @@
             <span class="s">Run a scan to build this queue.</span>
           </div>
         {% endif %}
-        <p class="bulk-review" data-bulk-review hidden></p>
       </div>
     </div>
   </div>

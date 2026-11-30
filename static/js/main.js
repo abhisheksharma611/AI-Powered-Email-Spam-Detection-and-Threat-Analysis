@@ -1,4 +1,92 @@
 // SpamProtection - Main JavaScript
+window.SpamProtection = window.SpamProtection || {};
+
+SpamProtection.csrfToken = function () {
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    return meta ? meta.content : '';
+};
+
+SpamProtection.headers = function (method, jsonBody) {
+    const headers = {'X-Requested-With': 'XMLHttpRequest'};
+    if (jsonBody) headers['Content-Type'] = 'application/json';
+    if (method && method !== 'GET') headers['X-CSRF-Token'] = SpamProtection.csrfToken();
+    return headers;
+};
+
+SpamProtection.post = async function (path, body, options) {
+    const settings = options || {};
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeout = setTimeout(function () {
+        timedOut = true;
+        controller.abort();
+    }, settings.timeout || 20000);
+    const externalSignal = settings.signal;
+    const abortExternal = function () { controller.abort(); };
+    if (externalSignal) {
+        if (externalSignal.aborted) controller.abort();
+        else externalSignal.addEventListener('abort', abortExternal, {once: true});
+    }
+    try {
+        const isJson = body !== undefined && !(body instanceof FormData) &&
+            typeof body !== 'string';
+        const response = await fetch(path, {
+            method: 'POST',
+            headers: SpamProtection.headers('POST', isJson),
+            body: isJson ? JSON.stringify(body) : body,
+            signal: controller.signal,
+            credentials: 'same-origin',
+        });
+        const contentType = response.headers.get('Content-Type') || '';
+        const data = contentType.includes('application/json')
+            ? await response.json() : await response.text();
+        if (!response.ok) {
+            const payload = data && typeof data === 'object' ? data : {};
+            const error = new Error(payload.error || payload.message || payload.reason ||
+                'Request failed (' + response.status + ').');
+            error.status = response.status;
+            error.reason = payload.reason || '';
+            error.data = payload;
+            error.retryAfter = Number(response.headers.get('Retry-After') || 0);
+            throw error;
+        }
+        return {ok: true, data: data};
+    } catch (error) {
+        if (timedOut) {
+            const timeoutError = new Error('The request timed out. Please try again.');
+            timeoutError.name = 'AbortError';
+            throw timeoutError;
+        }
+        throw error;
+    } finally {
+        clearTimeout(timeout);
+        if (externalSignal) externalSignal.removeEventListener('abort', abortExternal);
+    }
+};
+
+SpamProtection.initThemeControls = function () {
+    const controller = window.SpamProtectionTheme;
+    const toggle = document.getElementById('themeToggle');
+    if (!controller || !toggle) return;
+
+    function update(theme) {
+        const dark = theme === 'dark';
+        const label = dark ? 'Switch to light theme' : 'Switch to dark theme';
+        toggle.setAttribute('aria-label', label);
+        toggle.setAttribute('aria-pressed', String(dark));
+        toggle.title = label;
+    }
+
+    toggle.addEventListener('click', function () {
+        controller.toggle();
+        update(controller.theme);
+    });
+    if (typeof controller.subscribe === 'function') {
+        controller.subscribe(function (theme) { update(theme); });
+    }
+    update(controller.theme);
+};
+
 // NOTE: Text-analysis logic (handleTextAnalysis, displayAnalysisResults,
 // createLoadingSpinner, createErrorMessage, getRiskColorInfo) lives in
 // dashboard.html and is intentionally NOT duplicated here to avoid conflicting
@@ -7,6 +95,8 @@
 // Initialize when DOM is loaded
 document.addEventListener('DOMContentLoaded', function() {
     console.log('SpamProtection initialized');
+
+    SpamProtection.initThemeControls();
 
     // Initialize tooltips
     initializeTooltips();
@@ -143,7 +233,7 @@ function showAlert(message, type = 'info') {
     alertDiv.innerHTML = `
         <i class="fas fa-info-circle me-2"></i>
         ${message}
-        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Dismiss notification"></button>
     `;
 
     alertContainer.insertBefore(alertDiv, alertContainer.firstChild);

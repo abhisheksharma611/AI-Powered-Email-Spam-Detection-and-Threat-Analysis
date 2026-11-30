@@ -3,7 +3,8 @@
 {% block title %}{{ email.subject }} - SpamProtection{% endblock %}
 
 {% block content %}
-<div class="container mt-0" style="background-color: #ffffff; color: #111827;">
+{% from "_email_row_macro.html" import category_badge %}
+<div class="container mt-0 email-detail-page">
     <!-- Back Button -->
     <div class="row mb-3 mt-3">
         <div class="col-12">
@@ -21,36 +22,13 @@
                     <i class="fas fa-envelope-open-text me-2"></i> Email Details
                 </h4>
                 {% if analysis %}
-                {% set category_colors = {
-                    'legitimate': 'success',
-                    'promotion': 'warning',
-                    'phishing': 'phishing',
-                    'malware': 'purple',
-                    'newsletter': 'newsletter',
-                    'spam': 'danger'
-                } %}
                 {% set risk_colors = {
                     'High': 'danger',
                     'Medium': 'warning',
                     'Low': 'success'
                 } %}
                 <div>
-                    <span class="badge bg-{{ category_colors.get(analysis.category, 'secondary') }} me-1" style="font-size: 0.85rem; padding: 6px 12px;">
-                        {% if analysis.category == 'legitimate' %}
-                            <i class="fas fa-check-circle me-1"></i>
-                        {% elif analysis.category == 'promotion' %}
-                            <i class="fas fa-bullhorn me-1"></i>
-                        {% elif analysis.category == 'phishing' %}
-                            <i class="fas fa-skull-crossbones me-1"></i>
-                        {% elif analysis.category == 'malware' %}
-                            <i class="fas fa-virus me-1"></i>
-                        {% elif analysis.category == 'newsletter' %}
-                            <i class="fas fa-newspaper me-1"></i>
-                        {% elif analysis.category == 'spam' %}
-                            <i class="fas fa-exclamation-triangle me-1"></i>
-                        {% endif %}
-                        {{ 'Not Spam' if analysis.category == 'legitimate' else (analysis.category|title if analysis.category else 'Unknown') }}
-                    </span>
+                    {{ category_badge(analysis.category) }}
                     <span class="badge bg-{{ risk_colors.get(analysis.risk_level, 'secondary') }}" style="font-size: 0.85rem; padding: 6px 12px;">
                         Risk: {{ analysis.risk_level }}
                     </span>
@@ -58,7 +36,7 @@
                 {% endif %}
             </div>
         </div>
-        <div class="card-body p-4" style="background-color: #ffffff;">
+        <div class="card-body p-4">
             <!-- Subject -->
             <div class="mb-4">
                 <h6 class="text-muted mb-2 fw-bold"><i class="fas fa-file-lines me-1"></i> Subject</h6>
@@ -114,7 +92,7 @@
         <div class="card-header text-white" style="background: linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%); border: none; padding: 20px 24px;">
             <h5 class="mb-0 fw-bold"><i class="fas fa-shield-virus me-2"></i> Security Analysis</h5>
         </div>
-        <div class="card-body p-4" style="background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);">
+        <div class="card-body p-4 analysis-summary" id="modalAnalysisSection">
             <div class="row g-3">
                 <!-- Category Card -->
                 <div class="col-md-3">
@@ -123,7 +101,7 @@
                             <div class="mb-2">
                                 <i class="fas fa-tag fa-2x" id="categoryIcon"></i>
                             </div>
-                            <small class="d-block fw-bold" style="color: #374151;">Category</small>
+                            <small class="d-block fw-bold text-muted">Category</small>
                             <span class="fw-bold fs-4" id="modalCategory">
                                 {{ 'Not Spam' if category == 'legitimate' else category|title }}
                             </span>
@@ -133,15 +111,17 @@
                 
                 <!-- Risk Score Card -->
                 <div class="col-md-3">
-                    <div class="card border-0 shadow-sm h-100" id="riskScoreCard" style="border-radius: 12px;">
+                    <div class="card border-0 shadow-sm h-100" id="riskScoreCard" data-risk-level="{{ analysis.risk_level }}" style="border-radius: 12px;">
                         <div class="card-body text-center p-3">
                             <div class="mb-2">
                                 <i class="fas fa-exclamation-triangle fa-2x" id="riskScoreIcon"></i>
                             </div>
-                            <small class="d-block fw-bold" style="color: #374151;">Risk Score</small>
+                            <small class="d-block fw-bold text-muted">Risk Score</small>
                             <span class="fw-bold fs-4" id="modalRiskScore">{{ risk_score }}</span>
                             <div class="progress mt-2" style="height: 6px; border-radius: 3px;">
-                                <div class="progress-bar" id="riskScoreBar" role="progressbar" style="width: {{ risk_score }}%; border-radius: 3px;"></div>
+                                <div class="progress-bar" id="riskScoreBar" role="progressbar"
+                                     aria-label="Risk score" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ risk_score }}"
+                                     style="width: {{ risk_score }}%; border-radius: 3px;"></div>
                             </div>
                         </div>
                     </div>
@@ -154,7 +134,7 @@
                             <div class="mb-2">
                                 <i class="fas fa-bolt fa-2x" id="urgencyIcon"></i>
                             </div>
-                            <small class="d-block fw-bold" style="color: #374151;">Urgency</small>
+                            <small class="d-block fw-bold text-muted">Urgency</small>
                             <span class="fw-bold fs-4" id="modalUrgency">{{ urgency_level }}</span>
                         </div>
                     </div>
@@ -167,10 +147,12 @@
                             <div class="mb-2">
                                 <i class="fas fa-chart-line fa-2x" id="confidenceIcon"></i>
                             </div>
-                            <small class="d-block fw-bold" style="color: #374151;">Confidence</small>
+                            <small class="d-block fw-bold text-muted">Confidence</small>
                             <span class="fw-bold fs-4" id="modalConfidence">{{ confidence }}%</span>
                             <div class="progress mt-2" style="height: 6px; border-radius: 3px;">
-                                <div class="progress-bar" id="confidenceBar" role="progressbar" style="width: {{ confidence }}%; border-radius: 3px;"></div>
+                                <div class="progress-bar" id="confidenceBar" role="progressbar"
+                                     aria-label="Classifier confidence" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ confidence }}"
+                                     style="width: {{ confidence }}%; border-radius: 3px;"></div>
                             </div>
                         </div>
                     </div>
@@ -179,59 +161,33 @@
             
             {% set ai_available = analysis.ai_available %}
             {% set explanation_summary = analysis.explanation_summary %}
+            {% set email_id = email.id %}
             {% include "_explanation_panel.html" %}
             {% include "_signal_panel.html" %}
-            {% set email_id = email.id %}
-            {% set sender = email.sender %}
-            {% set write_access = action_write_access %}
-            {% set audit_rows = action_audit_rows %}
-            {% include "_action_panel.html" %}
         </div>
     </div>
     {% endif %}
 
     <!-- Email Body Card -->
     <div class="card border-0 shadow-sm" style="border-radius: 16px; overflow: hidden;">
-        <div class="card-header" style="background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%); border: none; padding: 20px 24px;">
-            <h5 class="mb-0 fw-bold text-dark"><i class="fas fa-file-alt me-2"></i> Email Content</h5>
+        <div class="card-header email-content-header">
+            <h5 class="mb-0 fw-bold"><i class="fas fa-file-alt me-2"></i> Email Content</h5>
         </div>
-        <div class="card-body p-0" style="background-color: #ffffff;">
-            {% if email.body_type == 'html' and email.body_html %}
-            <!-- HTML Email Body - sanitized server-side with bleach.
-                 Remote <img> sources are parked by park_remote_images(); the
-                 bar below restores them on request, as Gmail does. -->
-            <div id="imgConsentBar" class="d-none" style="display:none;
-                 align-items:center; gap:12px; flex-wrap:wrap;
-                 background:#f1f3f4; border-bottom:1px solid #dadce0;
-                 padding:10px 16px; font-size:13px; color:#3c4043;">
-                <i class="fas fa-image" style="color:#5f6368;"></i>
+        <div class="card-body p-0">
+            <div id="imgConsentBar" class="d-none image-consent-bar">
+                <i class="fas fa-image" aria-hidden="true"></i>
                 <span>Images are hidden in this email.</span>
-                <button type="button" id="displayImagesBtn" class="btn btn-sm btn-outline-secondary"
-                        style="border-radius:16px; padding:4px 14px;">Display images</button>
-                <span style="font-size:12px; color:#5f6368;">
+                <button type="button" id="displayImagesBtn" class="btn btn-sm btn-outline-secondary">Display images</button>
+                <span id="imgConsentNote">
                     Loading them tells the sender you opened this message.
                 </span>
             </div>
-            <div class="email-body-content">{{ email.body_html | safe }}</div>
-            {% elif email.body_text %}
-            <!-- Plain Text Email Body -->
-            <div class="email-body-text p-4">
-                <pre style="white-space: pre-wrap; word-wrap: break-word; margin: 0; color: #222; font-size: 13px; line-height: 1.4;">{{ email.body_text }}</pre>
-            </div>
-            {% else %}
-            <!-- No Content Available -->
-            <div class="text-center py-5">
-                <i class="fas fa-inbox fa-3x text-muted mb-3"></i>
-                <h5 class="text-muted">No content available</h5>
-                <p class="text-muted">This email has no displayable content.</p>
-                {% if email.snippet %}
-                <div class="mt-3">
-                    <h6 class="text-dark">Preview Snippet:</h6>
-                    <p class="text-secondary">{{ email.snippet }}</p>
-                </div>
-                {% endif %}
-            </div>
-            {% endif %}
+            <div id="emailBodyContainer" data-email-preview aria-label="Sanitized email content"></div>
+            <div id="emailBodyData" hidden
+                 data-body-type="{{ email.body_type }}"
+                 data-body-html="{{ email.body_html }}"
+                 data-body-text="{{ email.body_text }}"
+                 data-snippet="{{ email.snippet }}"></div>
         </div>
     </div>
 </div>
@@ -247,57 +203,26 @@
     color: #6f42c1 !important;
 }
 
-/* CRITICAL: Hide navbar and black bars when opened in new tab */
-body {
-    background-color: #ffffff !important;
-    padding-top: 0 !important;
-    margin-top: 0 !important;
+.email-detail-page .analysis-summary,
+.email-content-header {
+    background: var(--surface-subtle);
+    color: var(--text);
+    border-color: var(--border);
 }
 
-.navbar {
-    display: none !important;
-    visibility: hidden !important;
-    height: 0 !important;
-    overflow: hidden !important;
-    position: absolute !important;
-    left: -9999px !important;
+.image-consent-bar {
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: var(--surface-subtle);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 16px;
+    font-size: 13px;
+    color: var(--text-muted);
 }
 
-/* Hide any black bars or navigation elements */
-.navbar-dark,
-.navbar-light,
-.navbar-expand-lg,
-.navbar-expand-md,
-.navbar-expand-sm,
-.navbar-expand {
-    display: none !important;
-    visibility: hidden !important;
-    height: 0 !important;
-    overflow: hidden !important;
-}
-
-/* Hide desktop user menu */
-.desktop-user-menu {
-    display: none !important;
-    visibility: hidden !important;
-}
-
-/* Hide footer */
-footer {
-    display: none !important;
-    visibility: hidden !important;
-}
-
-/* Hide flash messages */
-.container.mt-3 {
-    display: none !important;
-}
-
-/* Ensure main content has white background */
-main {
-    background-color: #ffffff !important;
-    padding-top: 0 !important;
-    margin-top: 0 !important;
+.image-consent-bar.d-flex {
+    display: flex !important;
 }
 
 /* Email body content - Gmail-like defaults.
@@ -435,7 +360,7 @@ main {
     --ev-stripe:  #f8f9fa;
 }
 
-@media (prefers-color-scheme: dark) {
+@scope (:root[data-bs-theme="dark"]) {
     :root:not([data-bs-theme="light"]) {
         --ev-bg:      #121212;
         --ev-surface: #1e1e1e;
@@ -450,7 +375,7 @@ main {
     --ev-text:#ffffff; --ev-muted:#adb5bd; --ev-stripe:#262626;
 }
 
-@media (prefers-color-scheme: dark) {
+@scope (:root[data-bs-theme="dark"]) {
     :root:not([data-bs-theme="light"]) body,
     :root:not([data-bs-theme="light"]) main,
     :root:not([data-bs-theme="light"]) .container.mt-0,
@@ -471,7 +396,7 @@ main {
         border-color: rgba(59, 130, 246, .4) !important;
         color: #dbeafe !important;
     }
-    :root:not([data-bs-theme="light"]) #modalExplanation { color: #dbeafe !important; }
+    :root:not([data-bs-theme="light"]) #emailExplanation { color: #dbeafe !important; }
     :root:not([data-bs-theme="light"]) .card {
         background-color: var(--ev-surface);
         color: var(--ev-text);
@@ -537,7 +462,7 @@ main {
     background: rgba(59, 130, 246, .18) !important;
     border-color: rgba(59, 130, 246, .4) !important; color: #dbeafe !important;
 }
-[data-bs-theme="dark"] #modalExplanation { color: #dbeafe !important; }
+[data-bs-theme="dark"] #emailExplanation { color: #dbeafe !important; }
 [data-bs-theme="dark"] .card { background-color: var(--ev-surface); color: var(--ev-text); }
 [data-bs-theme="dark"] .card-header:has(.text-dark) { background: var(--ev-surface) !important; }
 [data-bs-theme="dark"] .email-body-content { color: #e5e7eb; background-color: var(--ev-bg); }
@@ -561,48 +486,6 @@ main {
 [data-bs-theme="dark"] .row.g-3 .text-success { color: #6ee7b7 !important; }
 [data-bs-theme="dark"] .row.g-3 .progress { background-color: #333333 !important; }
 
-/* ── Analysis tile palette, owned by CSS ───────────────────────────────────
-   applyTileTint() sets is-tile-<severity> and nothing else, so a live OS theme
-   switch repaints from the media query with no script running. This replaces
-   the JS palette object that used to sit in this template -- it was unreachable
-   by CSS and, being written into inline styles, immune to a live theme flip. */
-.is-tile-danger, .is-tile-spam, .is-tile-phishing { --tile-a:#fee2e2; --tile-b:#fecaca; }
-.is-tile-warning { --tile-a:#fef3c7; --tile-b:#fde68a; }
-.is-tile-success, .is-tile-legitimate { --tile-a:#d1fae5; --tile-b:#a7f3d0; }
-.is-tile-info, .is-tile-newsletter { --tile-a:#dbeafe; --tile-b:#bfdbfe; }
-.is-tile-purple, .is-tile-malware { --tile-a:#ede9fe; --tile-b:#c4b5fd; }
-.is-tile-promotion { --tile-a:#fed7aa; --tile-b:#fdba74; }
-
-.is-tile-danger, .is-tile-warning, .is-tile-success, .is-tile-info,
-.is-tile-purple, .is-tile-spam, .is-tile-phishing, .is-tile-malware,
-.is-tile-newsletter, .is-tile-promotion, .is-tile-legitimate {
-    background: linear-gradient(135deg, var(--tile-a) 0%, var(--tile-b) 100%);
-}
-
-@media (prefers-color-scheme: dark) {
-    :root:not([data-bs-theme="light"]) .is-tile-danger,
-    :root:not([data-bs-theme="light"]) .is-tile-spam,
-    :root:not([data-bs-theme="light"]) .is-tile-phishing { --tile-a:#3a1616; --tile-b:#2a1212; }
-    :root:not([data-bs-theme="light"]) .is-tile-warning { --tile-a:#35290f; --tile-b:#261e0c; }
-    :root:not([data-bs-theme="light"]) .is-tile-success,
-    :root:not([data-bs-theme="light"]) .is-tile-legitimate { --tile-a:#102c1d; --tile-b:#0d2116; }
-    :root:not([data-bs-theme="light"]) .is-tile-info,
-    :root:not([data-bs-theme="light"]) .is-tile-newsletter { --tile-a:#14243a; --tile-b:#101a2b; }
-    :root:not([data-bs-theme="light"]) .is-tile-purple,
-    :root:not([data-bs-theme="light"]) .is-tile-malware { --tile-a:#241f3d; --tile-b:#1b1730; }
-    :root:not([data-bs-theme="light"]) .is-tile-promotion { --tile-a:#3a2412; --tile-b:#2a1a0f; }
-}
-[data-bs-theme="dark"] .is-tile-danger,
-[data-bs-theme="dark"] .is-tile-spam,
-[data-bs-theme="dark"] .is-tile-phishing { --tile-a:#3a1616; --tile-b:#2a1212; }
-[data-bs-theme="dark"] .is-tile-warning { --tile-a:#35290f; --tile-b:#261e0c; }
-[data-bs-theme="dark"] .is-tile-success,
-[data-bs-theme="dark"] .is-tile-legitimate { --tile-a:#102c1d; --tile-b:#0d2116; }
-[data-bs-theme="dark"] .is-tile-info,
-[data-bs-theme="dark"] .is-tile-newsletter { --tile-a:#14243a; --tile-b:#101a2b; }
-[data-bs-theme="dark"] .is-tile-purple,
-[data-bs-theme="dark"] .is-tile-malware { --tile-a:#241f3d; --tile-b:#1b1730; }
-[data-bs-theme="dark"] .is-tile-promotion { --tile-a:#3a2412; --tile-b:#2a1a0f; }
 </style>
 
 <script>
@@ -631,34 +514,6 @@ function applyTileTint(el, severity) {
     el.classList.add('is-tile-' + key);
 }
 
-// Gmail's remote-image opt-in. park_remote_images() (utils/helpers.py) already
-// parked every remote <img> src behind data-gmail-src; this only reveals them
-// when the reader asks, which is what Gmail does because a remote <img> is a
-// tracking pixel.
-document.addEventListener('DOMContentLoaded', function() {
-    var bar = document.getElementById('imgConsentBar');
-    var btn = document.getElementById('displayImagesBtn');
-    if (!bar) return;
-
-    var blocked = document.querySelectorAll('img[data-gmail-src]');
-    if (blocked.length === 0) return;
-
-    bar.classList.remove('d-none');
-    bar.style.display = 'flex';
-
-    if (btn) {
-        btn.addEventListener('click', function() {
-            document.querySelectorAll('img[data-gmail-src]').forEach(function(img) {
-                img.src = img.getAttribute('data-gmail-src');
-                img.removeAttribute('data-gmail-src');
-                img.removeAttribute('data-gmail-blocked');
-            });
-            bar.classList.add('d-none');
-            bar.style.display = 'none';
-        });
-    }
-});
-
 // Go back to results - close tab and focus on opener
 function goBackToResults() {
     // If opened via window.open (has opener), focus on opener and close
@@ -678,56 +533,7 @@ function goBackToResults() {
     }
 }
 
-// Hide navbar + apply dynamic colors on DOMContentLoaded
 document.addEventListener('DOMContentLoaded', function() {
-    // Check if opened via window.open (has opener)
-    if (window.opener) {
-        // AGGRESSIVELY hide ALL navbar elements
-        const navbar = document.querySelector('.navbar');
-        if (navbar) {
-            navbar.style.setProperty('display', 'none', 'important');
-            navbar.style.setProperty('visibility', 'hidden', 'important');
-            navbar.style.setProperty('height', '0', 'important');
-            navbar.style.setProperty('overflow', 'hidden', 'important');
-            navbar.style.setProperty('position', 'absolute', 'important');
-            navbar.style.setProperty('left', '-9999px', 'important');
-        }
-        // Also hide the desktop user menu (positioned absolutely)
-        const desktopUserMenu = document.querySelector('.desktop-user-menu');
-        if (desktopUserMenu) {
-            desktopUserMenu.style.setProperty('display', 'none', 'important');
-            desktopUserMenu.style.setProperty('visibility', 'hidden', 'important');
-        }
-        // Also hide any footer if present
-        const footer = document.querySelector('footer');
-        if (footer) {
-            footer.style.setProperty('display', 'none', 'important');
-            footer.style.setProperty('visibility', 'hidden', 'important');
-        }
-        // Adjust body padding to remove navbar space
-        document.body.style.setProperty('padding-top', '0', 'important');
-        document.body.style.setProperty('margin-top', '0', 'important');
-        // Also remove any margin-top from main content
-        const main = document.querySelector('main');
-        if (main) {
-            main.style.setProperty('margin-top', '0', 'important');
-            main.style.setProperty('padding-top', '0', 'important');
-        }
-        // Hide flash messages container if present
-        const flashContainer = document.querySelector('.container.mt-3');
-        if (flashContainer) {
-            flashContainer.style.setProperty('display', 'none', 'important');
-        }
-        // Ensure the back button is properly styled and visible
-        const backButton = document.querySelector('button[onclick="goBackToResults()"]');
-        if (backButton) {
-            backButton.style.setProperty('display', 'inline-block', 'important');
-            backButton.style.setProperty('visibility', 'visible', 'important');
-            backButton.style.setProperty('opacity', '1', 'important');
-        }
-    }
-    
-    // Apply dynamic colors to security analysis cards (matching modal exactly)
     // Risk Score Card
     const riskScoreCard = document.getElementById('riskScoreCard');
     const riskScoreIcon = document.getElementById('riskScoreIcon');
@@ -738,12 +544,13 @@ document.addEventListener('DOMContentLoaded', function() {
         const riskScore = parseInt(riskScoreEl.textContent) || 0;
         riskScoreBar.style.width = riskScore + '%';
         
-        if (riskScore >= 61) {
+        const riskLevel = riskScoreCard.dataset.riskLevel;
+        if (riskLevel === 'High') {
             applyTileTint(riskScoreCard, 'danger');
             riskScoreIcon.className = 'fas fa-exclamation-triangle fa-2x text-danger';
             riskScoreBar.className = 'progress-bar bg-danger';
             riskScoreEl.className = 'fw-bold fs-4 text-danger';
-        } else if (riskScore >= 41) {
+        } else if (riskLevel === 'Medium') {
             applyTileTint(riskScoreCard, 'warning');
             riskScoreIcon.className = 'fas fa-exclamation-triangle fa-2x text-warning';
             riskScoreBar.className = 'progress-bar bg-warning';
@@ -857,31 +664,5 @@ document.addEventListener('DOMContentLoaded', function() {
 </script>
 
 <script>
-// Retry is the only control shown when the local model fails. The page is
-// reloaded on success so the cached explanation is served from the DB.
-document.addEventListener('click', function (event) {
-    const button = event.target.closest('[data-retry-explanation]');
-    if (!button) return;
-    const panel = document.getElementById('explanationPanel');
-    const emailId = panel && panel.dataset.emailId;
-    if (!emailId) return;
-    button.disabled = true;
-    button.textContent = 'Retrying…';
-    fetch('/api/regenerate_explanation/' + encodeURIComponent(emailId), {
-        method: 'POST', headers: {'X-Requested-With': 'XMLHttpRequest'}
-    })
-    .then(response => response.json().then(data => ({ok: response.ok, data: data})))
-    .then(result => {
-        if (result.ok && result.data.ok) { window.location.reload(); return; }
-        button.disabled = false;
-        button.textContent = 'Retry';
-        panel.querySelector('.explanation-status').textContent =
-            'AI explanation unavailable — try again when Ollama is running';
-    })
-    .catch(() => {
-        button.disabled = false;
-        button.textContent = 'Retry';
-    });
-});
 </script>
 {% endblock %}

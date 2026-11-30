@@ -155,7 +155,7 @@
                     <div class="stat-icon mb-1" style="color: var(--color-spam);">
                         <i class="fas fa-exclamation-triangle fa-xl"></i>
                     </div>
-                    <h6 class="mb-1" style="color: var(--color-spam);">Spam</h6>
+                    <h6 class="category-spam mb-1">Spam</h6>
                     <p class="small fw-bold text-secondary mb-0">Unwanted</p>
                 </div>
             </div>
@@ -334,14 +334,14 @@
     </div>
 </div>
 
-<div class="modal fade" id="textAnalysisModal" tabindex="-1">
+<div class="modal fade" id="textAnalysisModal" tabindex="-1" aria-labelledby="textAnalysisModalLabel">
     <div class="modal-dialog modal-dialog-centered modal-lg">
         <div class="modal-content">
             <div class="modal-header bg-primary text-white">
-                <h5 class="modal-title">
+                <h5 class="modal-title" id="textAnalysisModalLabel">
                     <i class="fas fa-file-alt"></i> AI Text Analysis
                 </h5>
-                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close text analysis"></button>
             </div>
             <div class="modal-body">
                 <div class="row">
@@ -349,7 +349,8 @@
                         <form id="textAnalysisForm">
                             <div class="mb-3">
                                 <label for="analysisText" class="form-label">Enter text to analyze:</label>
-                                <textarea class="form-control" id="analysisText" rows="8" 
+                                <textarea class="form-control" id="analysisText" rows="8"
+                                        aria-describedby="textValidationError" aria-invalid="false" required
                                         placeholder="Paste email content or any text you want to analyze for spam indicators..."></textarea>
                                 <div id="textValidationError" class="alert alert-danger mt-2 d-none" role="alert">
                                     <i class="fas fa-exclamation-circle me-2"></i>
@@ -538,7 +539,7 @@
    too -- #scanScopeModal .form-label is specificity 1-2-0 -- so a bare
    .modal-content selector would lose to them however late it appeared.
    Same specificity, later in the document, wins. */
-@media (prefers-color-scheme: dark) {
+@scope (:root[data-bs-theme="dark"]) {
   :root:not([data-bs-theme="light"]) #textAnalysisModal .modal-content,
   :root:not([data-bs-theme="light"]) #scanScopeModal .modal-content {
     background-color: #1e1e1e;
@@ -853,6 +854,7 @@ function initializeEventListeners() {
     if (analysisText) {
         analysisText.addEventListener('input', function() {
             const validationError = document.getElementById('textValidationError');
+            this.setAttribute('aria-invalid', 'false');
             if (validationError && !validationError.classList.contains('d-none')) {
                 validationError.classList.add('d-none');
                 this.classList.remove('is-invalid');
@@ -876,13 +878,17 @@ function handleTextAnalysis(e) {
     if (!text) {
         // Show inline error message instead of browser alert
         validationError.classList.remove('d-none');
-        document.getElementById('analysisText').classList.add('is-invalid');
+        const input = document.getElementById('analysisText');
+        input.classList.add('is-invalid');
+        input.setAttribute('aria-invalid', 'true');
+        input.focus();
         return;
     }
     
     // Hide validation error if text is present
     validationError.classList.add('d-none');
     document.getElementById('analysisText').classList.remove('is-invalid');
+    document.getElementById('analysisText').setAttribute('aria-invalid', 'false');
     
     isAnalyzing = true;
     
@@ -908,9 +914,7 @@ function handleTextAnalysis(e) {
     
     fetch('/api/analyze_text', {
         method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-        },
+        headers: SpamProtection.headers('POST', true),
         body: JSON.stringify({text: text}),
         signal: controller.signal
     })
@@ -1004,10 +1008,35 @@ function displayUnjudgeable(data) {
 
 function displayAnalysisResultsDesktop(data) {
     const resultsContent = document.getElementById('resultsContent');
-    const categoryKey = data.category || 'legitimate';
-    const categoryIcon = data.category_info ? data.category_info.icon : 'question-circle';
-    const categoryDescription = data.category_info ? data.category_info.description : 'Unknown category';
-    const displayName = data.category_info ? data.category_info.display_name : data.category;
+    const probabilities = data.probabilities || {};
+    const categoryPresentation = {
+        legitimate: {name: 'Not Spam', icon: 'check-circle'},
+        promotion: {name: 'Promotion', icon: 'bullhorn'},
+        spam: {name: 'Spam', icon: 'exclamation-triangle'},
+        phishing: {name: 'Phishing', icon: 'skull-crossbones'},
+        malware: {name: 'Malware', icon: 'virus'},
+        newsletter: {name: 'Newsletter', icon: 'newspaper'}
+    };
+    const categoryKey = Object.keys(probabilities).reduce(
+        (winner, key) => Number(probabilities[key] || 0) > Number(probabilities[winner] || 0) ? key : winner,
+        data.category || 'legitimate'
+    );
+    const rawCategory = categoryPresentation[categoryKey] || {
+        name: data.category_info ? data.category_info.display_name : categoryKey,
+        icon: data.category_info ? data.category_info.icon : 'question-circle'
+    };
+    const categoryIcon = rawCategory.icon;
+    const categoryDescription = data.probabilities
+        ? 'Highest model probability'
+        : (data.category_info ? data.category_info.description : 'Unknown category');
+    const displayName = rawCategory.name;
+    const rawConfidence = data.probabilities
+        ? Number(probabilities[categoryKey] || 0)
+        : Number(data.confidence || 0);
+    const guard = data.guard_applied;
+    const guardToKey = guard && categoryPresentation[guard.to] ? guard.to : '';
+    const guardTo = guardToKey ? categoryPresentation[guardToKey].name : '';
+    const showSafetyBadge = Boolean(guardToKey && guardToKey !== categoryKey);
     
     // Get risk color based on level
     const riskColorInfo = getRiskColorInfo(data.risk_level);
@@ -1021,6 +1050,13 @@ function displayAnalysisResultsDesktop(data) {
                 </div>
                 <h4 class="card-title fw-bold mb-1" style="color: var(--color-${escapeHtml(categoryKey)});">${escapeHtml(displayName)}</h4>
                 <p class="text-muted mb-0">${escapeHtml(categoryDescription)}</p>
+                ${showSafetyBadge ? `
+                <div class="mt-3">
+                    <span class="badge px-3 py-2" role="status" aria-live="polite" style="background-color: var(--color-${guardToKey}); color: #fff; color: contrast-color(var(--color-${guardToKey}));">
+                        <i class="fas fa-shield-alt me-1" aria-hidden="true"></i>Safety verdict: ${escapeHtml(guardTo)} &middot; ${Math.round(Number(data.confidence || 0))}%
+                    </span>
+                </div>
+                ` : ''}
             </div>
         </div>
 
@@ -1045,15 +1081,15 @@ function displayAnalysisResultsDesktop(data) {
             <div class="col-6 col-lg-4">
                 <div class="card text-center result-card h-100">
                     <div class="card-body d-flex flex-column align-items-center justify-content-center">
-                        <div class="mb-1" style="font-size: 1.8rem; color: ${(data.confidence || 0) >= 80 ? '#22c55e' : (data.confidence || 0) >= 50 ? '#f97316' : '#ef4444'};">
+                        <div class="mb-1" style="font-size: 1.8rem; color: ${rawConfidence >= 80 ? '#22c55e' : rawConfidence >= 50 ? '#f97316' : '#ef4444'};">
                             <i class="fas fa-chart-line"></i>
                         </div>
                         <h6 class="card-subtitle mb-2 text-muted">Confidence</h6>
-                        <div class="fs-5 fw-bold mb-1" style="color: ${(data.confidence || 0) >= 80 ? '#22c55e' : (data.confidence || 0) >= 50 ? '#f97316' : '#ef4444'};">
-                            ${Math.round(data.confidence || 0)}%
+                        <div class="fs-5 fw-bold mb-1" style="color: ${rawConfidence >= 80 ? '#22c55e' : rawConfidence >= 50 ? '#f97316' : '#ef4444'};">
+                            ${Math.round(rawConfidence)}%
                         </div>
-                        <span class="badge" style="background-color: ${(data.confidence || 0) >= 80 ? '#22c55e' : (data.confidence || 0) >= 50 ? '#f97316' : '#ef4444'};">
-                            ${(data.confidence || 0) >= 80 ? 'HIGH' : (data.confidence || 0) >= 50 ? 'MEDIUM' : 'LOW'}
+                        <span class="badge" style="background-color: ${rawConfidence >= 80 ? '#22c55e' : rawConfidence >= 50 ? '#f97316' : '#ef4444'};">
+                            ${rawConfidence >= 80 ? 'HIGH' : rawConfidence >= 50 ? 'MEDIUM' : 'LOW'}
                         </span>
                     </div>
                 </div>
@@ -1068,7 +1104,7 @@ function displayAnalysisResultsDesktop(data) {
                         <div class="fs-5 fw-bold mb-1" style="color: var(--color-${categoryKey});">
                             ${displayName}
                         </div>
-                        <span class="badge" style="background-color: var(--color-${categoryKey});">
+                        <span class="badge" style="background-color: var(--color-${categoryKey}); color: #fff; color: contrast-color(var(--color-${categoryKey}));">
                             ${displayName}
                         </span>
                     </div>
@@ -1080,7 +1116,7 @@ function displayAnalysisResultsDesktop(data) {
         <div class="card result-card">
             <div class="card-header">
                 <h6 class="mb-0">
-                    <i class="fas fa-chart-bar"></i> Category Probabilities
+                    <i class="fas fa-chart-bar"></i> Model probabilities
                 </h6>
             </div>
             <div class="card-body">
@@ -1116,6 +1152,8 @@ function displayAnalysisResultsDesktop(data) {
 
 function clearTextAnalysis() {
     document.getElementById('analysisText').value = '';
+    document.getElementById('analysisText').setAttribute('aria-invalid', 'false');
+    document.getElementById('analysisText').classList.remove('is-invalid');
     document.getElementById('analysisResults').style.display = 'none';
     document.getElementById('analysisPlaceholder').style.display = 'block';
     document.getElementById('analysisText').focus();
@@ -1130,6 +1168,8 @@ function showAnalysisForm() {
 
 function resetTextAnalysisModal() {
     document.getElementById('analysisText').value = '';
+    document.getElementById('analysisText').setAttribute('aria-invalid', 'false');
+    document.getElementById('analysisText').classList.remove('is-invalid');
     document.getElementById('analysisResults').style.display = 'none';
     document.getElementById('analysisPlaceholder').style.display = 'block';
     isAnalyzing = false;
@@ -1182,6 +1222,7 @@ function removeButtonLoading(button) {
 function createProbabilityBar(label, probability, color) {
     const percentage = Math.round(probability || 0);
     const colorVar = `var(--color-${color})`;
+    const accessibleLabel = label.replace(/<[^>]*>/g, '').replace(/:$/, '').trim();
     return `
         <div class="mb-3">
             <div class="d-flex justify-content-between align-items-center mb-1">
@@ -1189,7 +1230,9 @@ function createProbabilityBar(label, probability, color) {
                 <small class="fw-bold text-dark">${percentage}%</small>
             </div>
             <div class="category-progress">
-                <div class="progress-bar" style="width: ${percentage}%; background-color: ${colorVar};"></div>
+                <div class="progress-bar" role="progressbar" aria-label="${escapeHtml(accessibleLabel)} probability"
+                     aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percentage}"
+                     style="width: ${percentage}%; background-color: ${colorVar};"></div>
             </div>
         </div>
     `;
@@ -1423,9 +1466,7 @@ function startAsyncAnalysis() {
     // Start analysis via API
     fetch('/api/start_analysis', {
         method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-        },
+        headers: SpamProtection.headers('POST', true),
         body: JSON.stringify(scope),
         signal: controller.signal
     })
@@ -1572,8 +1613,10 @@ function showAnalysisModal() {
                         <!-- Progress Bar with Gradient -->
                         <div class="mb-4 px-2">
                             <div class="progress" style="height: 35px; border-radius: 20px; background: linear-gradient(90deg, #e0e7ff 0%, #f0f9ff 100%); box-shadow: inset 0 2px 4px rgba(0,0,0,0.1); overflow: hidden;">
-                                <div id="analysisProgressBar" class="progress-bar" 
-                                     role="progressbar" style="width: 0%; border-radius: 20px; background: linear-gradient(90deg, #0ea5e9 0%, #06b6d4 50%, #22c55e 100%); box-shadow: 0 4px 15px rgba(14, 165, 233, 0.4); transition: width 0.3s ease-out; position: relative; overflow: hidden;">
+                                <div id="analysisProgressBar" class="progress-bar"
+                                     role="progressbar" aria-label="Inbox analysis progress"
+                                     aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
+                                     style="width: 0%; border-radius: 20px; background: linear-gradient(90deg, #0ea5e9 0%, #06b6d4 50%, #22c55e 100%); box-shadow: 0 4px 15px rgba(14, 165, 233, 0.4); transition: width 0.3s ease-out; position: relative; overflow: hidden;">
                                     <span id="analysisProgressText" class="fw-bold d-flex align-items-center justify-content-center h-100" style="text-shadow: 0 1px 2px rgba(0,0,0,0.2); font-size: 1rem;">0%</span>
                                 </div>
                             </div>
@@ -1736,9 +1779,7 @@ async function cancelAnalysis() {
         // Call cancel API
         const response = await fetch(`/api/cancel_analysis/${taskId}`, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            }
+            headers: SpamProtection.headers('POST')
         });
         
         const data = await response.json();
@@ -1840,5 +1881,4 @@ function updateDashboardTime() {
 }
 </script>
 
-{% include "_service_status.html" %}
 {% endblock %}

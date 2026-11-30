@@ -9,10 +9,36 @@
 {# ONE row renderer, used by the full page AND by the AJAX filter
    endpoint. An earlier client-side copy of this markup drifted from the
    server's: it printed the raw category slug and an unrounded confidence. #}
+{% macro category_badge(category, compact=false) %}
+{% set item = {
+    'legitimate': {'label': 'Not Spam', 'class': 'legitimate', 'icon': 'check-circle'},
+    'promotion': {'label': 'Promotion', 'class': 'promotion', 'icon': 'bullhorn'},
+    'phishing': {'label': 'Phishing', 'class': 'phishing', 'icon': 'skull-crossbones'},
+    'malware': {'label': 'Malware', 'class': 'malware', 'icon': 'virus'},
+    'newsletter': {'label': 'Newsletter', 'class': 'newsletter', 'icon': 'newspaper'},
+    'spam': {'label': 'Spam', 'class': 'spam', 'icon': 'exclamation-triangle'}
+}.get(category, {'label': category|default('Unknown')|title, 'class': 'secondary', 'icon': 'tag'}) %}
+<span class="category-badge category-badge-{{ item.class }}{% if compact %} category-badge-sm{% endif %}">
+    <i class="fas fa-{{ item.icon }} me-1" aria-hidden="true"></i>{{ item.label }}
+</span>
+{% endmacro %}
+
+{% macro urgency_badge(level, compact=false) %}
+{% set key = level|default('Low') %}
+{% set item = {
+    'High': {'class': 'high', 'icon': '🔥'},
+    'Medium': {'class': 'medium', 'icon': '⚡'},
+    'Low': {'class': 'low', 'icon': '📩'}
+}.get(key, {'class': 'low', 'icon': '📧'}) %}
+<span class="urgency-badge urgency-{{ item.class }}{% if compact %} urgency-badge-sm{% endif %}">
+    <span class="me-1" aria-hidden="true">{{ item.icon }}</span>{{ key }}
+</span>
+{% endmacro %}
+
 {% macro email_row(email) %}
                                 <tr class="email-row align-middle" data-type="{{ 'threat' if email.is_spam else 'safe' }}" data-category="{{ email.category }}" data-urgency="{{ email.urgency_score|default(0) }}" data-date="{{ email.sortable_date }}">
                             <td data-label="Subject">
-                                <input type="checkbox" class="action-select" value="{{ email.id }}" data-sender="{{ email.sender|e }}" aria-label="Select {{ email.subject|e }}">
+                                <input type="checkbox" class="action-select" value="{{ email.id }}" data-sender="{{ email.sender|e }}" data-subject="{{ email.subject|e }}" aria-label="Select {{ email.subject|e }}">
                                 <div class="email-subject-cell">
                                     <div class="d-flex align-items-start">
                                         <div class="category-emoji me-2 fs-5">
@@ -61,33 +87,7 @@
                                     </td>
                                     <td data-label="Category">
                                         <div class="cell-align">
-                                            {% set display_name = {
-                                                'legitimate': 'Not Spam',
-                                                'promotion': 'Promotion',
-                                                'phishing': 'Phishing',
-                                                'malware': 'Malware',
-                                                'newsletter': 'Newsletter',
-                                                'spam': 'Spam'
-                                            } %}
-                                            {% set category_colors = {
-                                                'legitimate': 'success',
-                                                'promotion': 'warning',
-                                                'phishing': 'phishing',
-                                                'malware': 'purple',
-                                                'newsletter': 'newsletter',
-                                                'spam': 'danger'
-                                            } %}
-                                             {% set category_icons = {
-                                                 'legitimate': 'check-circle',
-                                                 'promotion': 'bullhorn',
-                                                 'phishing': 'skull-crossbones',
-                                                 'malware': 'virus',
-                                                 'newsletter': 'newspaper',
-                                                 'spam': 'exclamation-triangle'
-                                             } %}
-                                              <span class="badge bg-{{ category_colors.get(email.category, 'secondary') }} d-flex align-items-center justify-content-center{{ ' text-dark' if email.category == 'promotion' else '' }}">
-                                                 <i class="fas fa-{{ category_icons.get(email.category, 'tag') }} me-1"></i> {{ display_name.get(email.category, email.category.title()) }}
-                                             </span>
+                                            {{ category_badge(email.category) }}
                                         </div>
                                     </td>
                                     <td data-label="Risk">
@@ -131,20 +131,7 @@
                                     </td>
                                     <td data-label="Urgency">
                                         <div class="cell-align">
-                                            {% set urgency_colors = {
-                                                'High': 'danger',
-                                                'Medium': 'warning text-dark',
-                                                'Low': 'success'
-                                            } %}
-                                            {% set urgency_emojis = {
-                                                'High': '🔥',
-                                                'Medium': '⚡',
-                                                'Low': '📩'
-                                            } %}
-                                            <span class="badge bg-{{ urgency_colors.get(email.urgency_level, 'secondary') }} d-flex align-items-center justify-content-center">
-                                                <span class="me-1">{{ urgency_emojis.get(email.urgency_level, '📧') }}</span>
-                                                {{ email.urgency_level|default('Low') }}
-                                            </span>
+                                            {{ urgency_badge(email.urgency_level) }}
                                             <small class="text-active d-block mt-1 text-center">{{ email.urgency_score|default(0) }}/100</small>
                                         </div>
                                     </td>
@@ -165,8 +152,9 @@
                                                     {% if email.confidence >= 80 %}bg-success
                                                     {% elif email.confidence >= 50 %}bg-warning
                                                     {% else %}bg-danger{% endif %}"
-                                                    style="width: {{ email.confidence }}%" 
-                                                    role="progressbar">
+                                                    style="width: {{ email.confidence }}%"
+                                                    role="progressbar" aria-label="Confidence for {{ email.subject|e }}"
+                                                    aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ email.confidence|round(0)|int }}">
                                                 </div>
                                             </div>
                                         </div>
@@ -178,6 +166,11 @@
    update the card grid too, or on a narrow viewport the cards keep showing
    the unfiltered list while the table beside them shows the filter. #}
 {% macro email_card(email) %}
+                        <div class="email-card-item">
+                        <label class="email-card-select-row">
+                            <input type="checkbox" class="action-select" value="{{ email.id }}" data-subject="{{ email.subject|e }}" aria-label="Select {{ email.subject|e }}">
+                            Select for bulk action
+                        </label>
                         <a href="{{ url_for('view_email', email_id=email.id) }}" class="text-decoration-none">
                         <div class="email-card" data-type="{{ 'threat' if email.is_spam else 'safe' }}" data-category="{{ email.category }}" data-urgency="{{ email.urgency_score|default(0) }}" data-date="{{ email.sortable_date }}">
                             <!-- Row 1: Subject -->
@@ -206,22 +199,6 @@
                             <!-- Row 4: Badges -->
                             <div class="email-card-badges">
                                 <small class="text-active label-inline">🏷️ Category:</small>
-                                {% set display_name = {
-                                    'legitimate': 'Not Spam',
-                                    'promotion': 'Promotion',
-                                    'phishing': 'Phishing',
-                                    'malware': 'Malware',
-                                    'newsletter': 'Newsletter',
-                                    'spam': 'Spam'
-                                } %}
-                                {% set category_colors = {
-                                    'legitimate': 'success',
-                                    'promotion': 'warning',
-                                    'phishing': 'phishing',
-                                    'malware': 'purple',
-                                    'newsletter': 'newsletter',
-                                    'spam': 'danger'
-                                } %}
                                 {% set risk_colors = {
                                     'High': 'danger',
                                     'Medium': 'warning',
@@ -232,21 +209,11 @@
                                     'Medium': '⚠️',
                                     'Low': '🟢'
                                 } %}
-                                {% set urgency_colors = {
-                                    'High': 'danger',
-                                    'Medium': 'warning text-dark',
-                                    'Low': 'success'
-                                } %}
-                                {% set urgency_emojis = {
-                                    'High': '🔥',
-                                    'Medium': '⚡',
-                                    'Low': '📩'
-                                } %}
-                                <span class="badge bg-{{ category_colors.get(email.category, 'secondary') }} badge-sm{{ ' text-dark' if email.category == 'promotion' else '' }}">{{ display_name.get(email.category, email.category.title()[:4]) }}</span>
+                                {{ category_badge(email.category, true) }}
                                 <small class="text-active label-inline ms-2">⚠️ Risk:</small>
                                 <span class="badge bg-{{ risk_colors.get(email.risk_level, 'secondary') }} badge-sm{{ ' text-dark' if email.risk_level == 'Medium' else '' }}">{{ risk_emojis.get(email.risk_level, '') }} {{ (email.risk_level or '')[:6] }}</span>
                                 <small class="text-active label-inline">🔥 Urgency:</small>
-                                <span class="badge bg-{{ urgency_colors.get(email.urgency_level, 'secondary') }} badge-sm">{{ urgency_emojis.get(email.urgency_level, '📧') }} {{ (email.urgency_level or 'Low')[:6] }}</span>
+                                {{ urgency_badge(email.urgency_level, true) }}
                             </div>
                             <!-- Row 5: Confidence -->
                             <div class="email-card-confidence">
@@ -263,14 +230,17 @@
                                     </span>
                                 </div>
                                 <div class="progress confidence-progress">
-                                    <div class="progress-bar 
+                                    <div class="progress-bar
                                         {% if email.confidence > 80 %}bg-success
                                         {% elif email.confidence > 60 %}bg-warning
-                                        {% else %}bg-danger{% endif %}" 
-                                        style="width: {{ email.confidence }}%">
+                                        {% else %}bg-danger{% endif %}"
+                                        style="width: {{ email.confidence }}%"
+                                        role="progressbar" aria-label="Confidence for {{ email.subject|e }}"
+                                        aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ email.confidence|round(0)|int }}">
                                     </div>
                                 </div>
                             </div>
                         </div>
                         </a>
+                        </div>
                         {% endmacro %}

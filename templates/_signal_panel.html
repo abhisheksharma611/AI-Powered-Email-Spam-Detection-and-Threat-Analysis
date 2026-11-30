@@ -1,41 +1,91 @@
-{# Signal evidence for one analysed email. Inputs: `analysis` with a
-   `risk_breakdown` dict. Empty and failed states say why and offer a retry;
-   they never show placeholder numbers or imply a threat from missing data. #}
+{# Signal evidence for one analysed email. Missing data stays neutral and every
+   refresh control is wired to an owner-scoped endpoint. #}
 {% set rb = analysis.risk_breakdown or {} %}
 {% set de = rb.domain_evidence or {} %}
 {% set af = rb.attachment_findings or {} %}
-<div class="signal-panel">
-  <div class="signal-panel-title">Signal evidence</div>
-  <div class="signal-grid">
-    <div class="signal-block">
-      <span class="signal-label">Domain</span>
-      {% if not de or de.status == 'unavailable' %}
-        <span class="signal-empty">No reputation data yet</span>
-        <button type="button" class="signal-retry" data-recheck="domain">Recheck</button>
-      {% else %}
-        <span class="signal-value">SPF {{ de.spf|default('none') }} &middot; DKIM {{ de.dkim|default('none') }} &middot; DMARC {{ de.dmarc|default('none') }}</span>
-        <span class="signal-sub">MX {{ 'present' if de.mx is sameas true else ('absent' if de.mx is sameas false else 'unknown') }} &middot; age {{ de.age_days|default('unknown') }} days</span>
-      {% endif %}
+{% set status_labels = {
+  'image_only': 'image, not classified (OCR required)',
+  'unsupported': 'unsupported type; bytes not loaded',
+  'skipped_size': 'too large; bytes not loaded',
+  'skipped_total_limit': 'email byte limit reached; bytes not loaded',
+  'failed': 'download failed; no threat assumed',
+  'timeout': 'download timed out; retry available; no threat assumed',
+  'corrupt': 'unreadable file; no threat assumed',
+  'dependency_missing': 'parser unavailable; no threat assumed',
+  'not_loaded': 'not loaded; no threat assumed',
+  'empty': 'no readable text'
+} %}
+{% set signal_id = email_id|default('detail') %}
+<div class="signal-panel" data-signal-panel data-email-id="{{ email_id }}">
+  <div class="signal-panel-head">
+    <div>
+      <div class="signal-panel-title">Signal evidence</div>
+      <p class="signal-panel-copy">Authentication and file checks for this email</p>
     </div>
-    <div class="signal-block">
-      <span class="signal-label">Attachments</span>
-      {% if not af or af.status == 'empty' %}
-        <span class="signal-empty">No attachment findings</span>
-        <button type="button" class="signal-retry" data-recheck="attachments">Retry</button>
-      {% elif af.status == 'unavailable' %}
-        <span class="signal-empty">Files unreadable; no threat assumed</span>
-        <button type="button" class="signal-retry" data-recheck="attachments">Retry</button>
-      {% else %}
-        <span class="signal-value">{{ af.count|default(0) }} file(s) scanned</span>
-        <span class="signal-sub">{{ (af.snippet|default(''))[:120] }}</span>
+    <i class="fas fa-shield-halved" aria-hidden="true"></i>
+  </div>
+  <div class="signal-grid">
+    <section class="signal-block" aria-labelledby="signal-domain-{{ signal_id }}">
+      <div class="signal-block-head">
+        <i class="fas fa-globe" aria-hidden="true"></i>
+        <h6 class="signal-label" id="signal-domain-{{ signal_id }}">Domain evidence</h6>
+      </div>
+      <div class="signal-facts">
+        {% if not de or de.status == 'unavailable' %}
+          <span class="signal-empty">No reputation data yet</span>
+        {% else %}
+          <span class="signal-value">SPF {{ de.spf|default('none') }} &middot; DKIM {{ de.dkim|default('none') }} &middot; DMARC {{ de.dmarc|default('none') }}</span>
+          <span class="signal-sub">MX {{ 'present' if de.mx is sameas true else ('absent' if de.mx is sameas false else 'unknown') }} &middot; age {{ de.age_days|default('unknown') }} days</span>
+        {% endif %}
+        {% for reason in de.reasons|default([]) %}
+          <span class="signal-sub">{{ reason }}</span>
+        {% endfor %}
+      </div>
+      <button type="button" class="signal-retry" data-recheck="domain" aria-label="Recheck domain for this email">Recheck</button>
+    </section>
+    <section class="signal-block" aria-labelledby="signal-attachments-{{ signal_id }}">
+      <div class="signal-block-head">
+        <i class="fas fa-paperclip" aria-hidden="true"></i>
+        <h6 class="signal-label" id="signal-attachments-{{ signal_id }}">Attachment evidence</h6>
+      </div>
+      <div class="signal-facts">
+        {% if not af or af.status == 'empty' %}
+          <span class="signal-empty">No attachment findings</span>
+        {% elif af.status == 'unavailable' %}
+          <span class="signal-empty">Files unreadable; no threat assumed</span>
+        {% elif af.status == 'unsupported' %}
+          <span class="signal-empty">Unsupported file types; bytes not loaded</span>
+        {% elif af.status == 'image_only' %}
+          <span class="signal-value">Image format checked; visual content not classified (OCR required)</span>
+        {% else %}
+          <span class="signal-value">{{ af.scanned|default(0) }} of {{ af.count|default(0) }} file(s) scanned</span>
+          {% if af.snippet %}
+            <span class="signal-sub">Text: {{ af.snippet }}</span>
+          {% endif %}
+        {% endif %}
+        {% if af.attachment_model_boost|default(0) %}
+          <span class="signal-sub">Attachment classification risk contribution: +{{ af.attachment_model_boost }}</span>
+        {% endif %}
+        {% for file in af.findings|default([]) %}
+          <div class="signal-file">
+            <span class="signal-sub">{{ file.filename|default('Unnamed file') }}: {{ file.mime_type|default(file.extension|default('unknown type')) }} &middot; {% if file.size %}{{ (file.size / 1024)|round(1) }} KB{% else %}size unknown{% endif %}</span>
+            <span class="signal-sub">{{ status_labels.get(file.status, file.status|default('not checked')) }}</span>
+            {% if file.status == 'image_only' and file.validated %}
+              <span class="signal-sub">{{ file.image_format|default('image')|upper }} format validated{% if file.image_width and file.image_height %} &middot; {{ file.image_width }} &times; {{ file.image_height }} px{% endif %} &middot; visual content not classified (OCR required)</span>
+            {% endif %}
+          </div>
+        {% endfor %}
         {% for item in af.classifications|default([]) %}
           {% if item.category %}
-            <span class="signal-sub">{{ item.filename }}: {{ item.category }} at {{ item.confidence|default(0)|int }}% · risk {{ item.risk_score|default(0) }}</span>
-          {% elif item.status == 'image_only' %}
-            <span class="signal-sub">{{ item.filename }}: image, not classified (OCR required)</span>
+            <span class="signal-sub">{{ item.filename }}: {{ item.category }} at {{ item.confidence|default(0)|int }}% &middot; risk {{ item.risk_score|default(0) }}{% if item.risk_contribution|default(0) %} &middot; contribution +{{ item.risk_contribution }}{% endif %}</span>
           {% endif %}
         {% endfor %}
-      {% endif %}
-    </div>
+        {% for reason in af.reasons|default([]) %}
+          <span class="signal-sub">{{ reason }}</span>
+        {% endfor %}
+      </div>
+      <button type="button" class="signal-retry" data-recheck="attachments" aria-label="Recheck attachment inspection for this email">Recheck</button>
+    </section>
   </div>
+  <div class="signal-refresh-notice" data-signal-status role="status" aria-live="polite">{% if rb.signal_refresh and rb.signal_refresh.risk_score_status == 'recomputed' %}Attachment evidence refreshed; risk {{ rb.signal_refresh.risk_score_before_refresh|default(0) }} to {{ rb.signal_refresh.risk_score_after_refresh|default(0) }}, and urgency recomputed.{% elif rb.signal_refresh and rb.signal_refresh.risk_score_status == 'not_recomputed' %}{% if rb.signal_refresh.source == 'detail_view' %}Attachment evidence was loaded for this view; displayed risk score is from the original scan.{% else %}Evidence refreshed; displayed risk score is from the original scan.{% endif %}{% endif %}</div>
 </div>

@@ -16,15 +16,17 @@ near-black; that is what was reported and is why these are pinned to the app.
 :root {
     --tc-bg:#e9ecef; --tc-surface:#ffffff; --tc-border:#dee2e6;
     --tc-text:#1e293b; --tc-muted:#64748b;
+    --tc-phishing:#b91c1c; --tc-malware:#6f42c1; --tc-spam:#b91c1c;
     --tc-grid:rgba(100,116,139,.22); --tc-shadow:var(--shadow-sm,0 2px 4px rgba(0,0,0,.1));
     --tc-pill-bg:#fff; --tc-pill-br:#ced4da; --tc-pill-fg:#334155;
     --tc-pill-on-bg:#e2e8f0; --tc-pill-on-br:#94a3b8; --tc-pill-on-fg:#0f172a;
     --tc-scope-bg:#f1f3f5; --tc-scope-br:#ced4da; --tc-head:#f8f9fa;
 }
-@media (prefers-color-scheme: dark) {
+@scope (:root[data-bs-theme="dark"]) {
     :root:not([data-bs-theme="light"]) {
         --tc-bg:#121212; --tc-surface:#1e1e1e; --tc-border:#333333;
         --tc-text:#ffffff; --tc-muted:#adb5bd;
+        --tc-phishing:#f87171; --tc-malware:#c4b5fd; --tc-spam:#f87171;
         --tc-grid:rgba(173,181,189,.18); --tc-shadow:0 2px 4px rgba(0,0,0,.6);
         --tc-pill-bg:#1e1e1e; --tc-pill-br:#3a3a3a; --tc-pill-fg:#ced4da;
         --tc-pill-on-bg:#343a40; --tc-pill-on-br:#495057; --tc-pill-on-fg:#f8f9fa;
@@ -34,6 +36,7 @@ near-black; that is what was reported and is why these are pinned to the app.
 [data-bs-theme="dark"] {
     --tc-bg:#121212; --tc-surface:#1e1e1e; --tc-border:#333333;
     --tc-text:#ffffff; --tc-muted:#adb5bd; --tc-grid:rgba(173,181,189,.18);
+    --tc-phishing:#f87171; --tc-malware:#c4b5fd; --tc-spam:#f87171;
     --tc-shadow:0 2px 4px rgba(0,0,0,.6); --tc-pill-bg:#1e1e1e;
     --tc-pill-br:#3a3a3a; --tc-pill-fg:#ced4da; --tc-pill-on-bg:#343a40;
     --tc-pill-on-br:#495057; --tc-pill-on-fg:#f8f9fa; --tc-scope-bg:#262626;
@@ -70,6 +73,8 @@ body:has(.threat-page),
     line-height: 1.4;
     font-size: .88rem;
 }
+.threat-page .page-sub { color: #475569; }
+[data-bs-theme="dark"] .threat-page .page-sub { color: var(--tc-muted); }
 
 /* Padding raised from 4px to 11px top/bottom on 2026-10-11, matching Inbox
  * Analytics -- the pills were butted against the bar's edges. */
@@ -136,13 +141,13 @@ body:has(.threat-page), main { overflow-x: clip; }
     box-shadow: 0 2px 8px rgba(15,23,42,.18);
     display: flex; flex-direction: column; justify-content: center;
 }
-.tc-kpi .l { font-size: .8rem; font-weight: 700; opacity: .95; margin-bottom: .3rem; }
+.tc-kpi .l { font-size: .8rem; font-weight: 700; opacity: 1; margin-bottom: .3rem; }
 .tc-kpi .v { font-size: 2rem; font-weight: 700; line-height: 1.05; }
-.tc-kpi .s { font-size: .74rem; opacity: .92; margin-top: .25rem; }
-.tc-kpi.k-total   { background: #0d6efd; }
-.tc-kpi.k-phish   { background: #ff0800; }
-.tc-kpi.k-malware { background: #7c3aed; }
-.tc-kpi.k-spam    { background: #ef4444; }
+.tc-kpi .s { font-size: .74rem; opacity: 1; margin-top: .25rem; }
+.tc-kpi.k-total   { background: #0d6efd; color: #fff; }
+.tc-kpi.k-phish   { background: #ff0800; color: #0b0f19; }
+.tc-kpi.k-malware { background: #7c3aed; color: #fff; }
+.tc-kpi.k-spam    { background: #ef4444; color: #0b0f19; }
 
 .tc-card {
     background: var(--tc-surface); border: 1px solid var(--tc-border);
@@ -158,6 +163,7 @@ body:has(.threat-page), main { overflow-x: clip; }
  *   h-attn   flat #8958f7 + white = 4.37:1  (borderline AA; dark ink would be 2.9:1) */
 .tc-head.h-violet { background: #7c3aed; }
 .tc-head.h-red    { background: #dc2626; }
+.tc-head.h-red small { color: #fff; opacity: 1; }
 /* "Threats needing attention" -- flat #8958f7 (2026-10-12, user-specified hex).
  *
  * Third colour this header has worn: a blue gradient read as a duplicate of the
@@ -174,7 +180,7 @@ body:has(.threat-page), main { overflow-x: clip; }
  *
  * No dark-mode override: the band is a fixed colour in both themes, so one rule
  * covers both and cannot drift. */
-.tc-head.h-attn   { background: #8958f7; color: #fff; }
+.tc-head.h-attn   { background: #7c3aed; color: #fff; }
 .tc-head.h-attn h5   { color: #fff; }
 .tc-head.h-attn small { color: #fff; opacity: 1; }
 .tc-body { padding: .85rem 1rem 1rem; flex: 1; }
@@ -216,8 +222,8 @@ body:has(.threat-page), main { overflow-x: clip; }
 .tc-legend .lg .n { color: var(--tc-text); }
 /* Same rule as Inbox Analytics: dim the CHILDREN, not .lg. Opacity on .lg also
  * faded the ::after tooltip, so a dimmed entry had an unreadable hover bubble. */
-.tc-legend .lg.zero > i.ic,
-.tc-legend .lg.zero > .n { opacity: .38; }
+.tc-legend .lg.zero > i.ic { opacity: .55; }
+.tc-legend .lg.zero > .n { color: var(--tc-muted); opacity: 1; }
 .tc-legend .lg::after {
     content: attr(data-tip);
     position: absolute; bottom: calc(100% + 8px); left: 50%;
@@ -242,7 +248,7 @@ body:has(.threat-page), main { overflow-x: clip; }
 }
 .tc-zero i { font-size: 1.4rem; color: #16a34a; }
 .tc-zero strong { display: block; color: #14532d; }
-@media (prefers-color-scheme: dark) {
+@scope (:root[data-bs-theme="dark"]) {
     :root:not([data-bs-theme="light"]) .tc-zero {
         background: #052e16; border-color: #166534; color: #bbf7d0;
     }
@@ -257,7 +263,7 @@ body:has(.threat-page), main { overflow-x: clip; }
     background: #fef3c7; border: 1px solid #fcd34d; color: #92400e;
     border-radius: 8px; padding: .55rem .9rem; font-size: .82rem; margin-bottom: 12px;
 }
-@media (prefers-color-scheme: dark) {
+@scope (:root[data-bs-theme="dark"]) {
     :root:not([data-bs-theme="light"]) .tc-cov {
         background: #422006; border-color: #a16207; color: #fde68a;
     }
@@ -277,17 +283,17 @@ body:has(.threat-page), main { overflow-x: clip; }
 }
 .tc-table tbody tr:last-child td { border-bottom: none; }
 .tc-badge { display: inline-flex; align-items: center; gap: .3rem; font-size: .78rem; font-weight: 700; white-space: nowrap; }
-.tc-badge.b-phishing { color: #ff0800; }
-.tc-badge.b-malware  { color: #6f42c1; }
-.tc-badge.b-spam     { color: #ef4444; }
+.tc-badge.b-phishing { color: var(--tc-phishing); }
+.tc-badge.b-malware  { color: var(--tc-malware); }
+.tc-badge.b-spam     { color: var(--tc-spam); }
 .tc-risk {
     display: inline-block; min-width: 42px; text-align: center;
     padding: .15rem .5rem; border-radius: 999px;
     font-size: .78rem; font-weight: 700; color: #fff;
 }
-.tc-risk.r-low { background: #16a34a; }
-.tc-risk.r-medium { background: #d97706; }
-.tc-risk.r-high, .tc-risk.r-critical { background: #dc2626; }
+.tc-risk.r-low { background: #16a34a; color: #0b0f19; }
+.tc-risk.r-medium { background: #d97706; color: #0b0f19; }
+.tc-risk.r-high, .tc-risk.r-critical { background: #dc2626; color: #fff; }
 /* ── Empty states ─────────────────────────────────────────────────────────
    Same rule as Inbox Analytics: a blank canvas is ambiguous -- it reads as
    "still loading". Each chart and the table get an explicit icon + sentence
@@ -440,7 +446,7 @@ body:has(.threat-page), main { overflow-x: clip; }
                 </div>
                 <div class="tc-body" id="tcTableHost">
                     {% if threat_data.threat_timeline %}
-                    <div class="table-responsive" id="tcTableWrap">
+                    <div class="table-responsive" id="tcTableWrap" tabindex="0" role="region" aria-label="Threats needing attention">
                         <table class="tc-table">
                             <thead>
                                 <tr>
@@ -454,7 +460,7 @@ body:has(.threat-page), main { overflow-x: clip; }
                                     <td>{{ loop.index }}</td>
                                     <td>{{ t.subject }}</td>
                                     <td class="tc-muted">{{ t.sender }}</td>
-                                    <td><span class="tc-badge" style="color:{{ t.category_color }}"><i class="fas {{ t.category_icon }}" aria-hidden="true"></i> {{ t.category|title }}</span></td>
+                                    <td><span class="tc-badge b-{{ t.category }}"><i class="fas {{ t.category_icon }}" aria-hidden="true"></i> {{ t.category|title }}</span></td>
                                     <td><span class="tc-risk r-{{ t.risk_level|lower }}">{{ t.risk_score }}</span></td>
                                     <td class="tc-muted" style="white-space:nowrap">{{ t.received_at }}</td>
                                 </tr>
@@ -478,7 +484,6 @@ body:has(.threat-page), main { overflow-x: clip; }
 {% endblock %}
 
 {% block extra_scripts %}
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
 (function () {
     'use strict';
@@ -495,16 +500,11 @@ body:has(.threat-page), main { overflow-x: clip; }
         '41-69':  { label: 'Medium (41-69)', color: '#f59e0b' },
         '0-40':   { label: 'Low (0-40)', color: '#22c55e' }
     };
-    /* Icons are the app's own (app.py:2286 _cat_meta) and colours are the
-     * canonical CATEGORY_HEX / --color-* values, NOT the #dc2626 this file used
-     * for Phishing. That made one page show two different reds for the same
-     * category: the KPI tile was already --color-phishing #ff0800 while the
-     * legend, the chart bars and the table badge were #dc2626. One category,
-     * one colour, everywhere. */
+    /* Chart colours stay canonical; table labels use accessible theme tokens. */
     var CAT = {
-        phishing: { label: 'Phishing', color: '#ff0800', icon: 'fa-skull-crossbones' },
-        malware:  { label: 'Malware',  color: '#6f42c1', icon: 'fa-virus' },
-        spam:     { label: 'Spam',     color: '#ef4444', icon: 'fa-exclamation-triangle' }
+        phishing: { label: 'Phishing', icon: 'fa-skull-crossbones' },
+        malware:  { label: 'Malware',  icon: 'fa-virus' },
+        spam:     { label: 'Spam',     icon: 'fa-exclamation-triangle' }
     };
 
     function css(n) {
@@ -770,24 +770,21 @@ body:has(.threat-page), main { overflow-x: clip; }
          * Without it the first swap would destroy #tcTableWrap and every later
          * empty render would have no wrapper left to hide. */
         host.innerHTML =
-            '<div class="table-responsive" id="tcTableWrap">' +
+            '<div class="table-responsive" id="tcTableWrap" tabindex="0" role="region" aria-label="Threats needing attention">' +
             '<table class="tc-table"><thead><tr>' +
             '<th>#</th><th>Subject</th><th>Sender</th><th>Type</th>' +
             '<th>Risk</th><th>Received</th></tr></thead><tbody>' +
             rows.map(function (t, i) {
                 var cat = t.category || '';
-                var meta = CAT[cat] || { label: cat, color: '#94a3b8',
-                                          icon: 'fa-tag' };
-                /* The server ships category_icon / category_color on each
-                 * timeline row, so a swap renders byte-identical badges to the
-                 * first server-rendered paint. CAT is only the fallback. */
+                var meta = CAT[cat] || { label: cat, icon: 'fa-tag' };
+                /* The server ships category_icon on each timeline row, so a
+                 * swap keeps the first server-rendered badge. CAT is the fallback. */
                 var mIcon = t.category_icon || meta.icon || 'fa-tag';
-                var mColor = t.category_color || meta.color;
                 var lvl = String(t.risk_level || 'low').toLowerCase();
                 return '<tr><td>' + (i + 1) + '</td>' +
                     '<td>' + esc(t.subject) + '</td>' +
                     '<td class="tc-muted">' + esc(t.sender) + '</td>' +
-                    '<td><span class="tc-badge" style="color:' + mColor + '">' +
+                    '<td><span class="tc-badge b-' + esc(cat) + '">' +
                         '<i class="fas ' + esc(mIcon) + '" aria-hidden="true"></i> ' +
                         esc(meta.label) + '</span></td>' +
                     '<td><span class="tc-risk r-' + esc(lvl) + '">' +
