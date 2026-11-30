@@ -547,7 +547,9 @@ idempotency/cancellation/retry fields.
 `.github/workflows/ci.yml` installs `requirements-test.txt`, compiles the app,
 models, utilities, and migrations, performs a fresh `flask db upgrade`, and runs
 `python -m pytest "Phase 3 Report/tests" -q`. Migration or test failures are no
-longer suppressed. This CI configuration has not yet been exercised on GitHub.
+longer suppressed. CI was exercised on GitHub on 2026-11-30 and currently fails
+before the test step because `onnxruntime-directml==1.24.4` is Windows-only and
+has no distribution for the Linux runner.
 
 For local tests:
 
