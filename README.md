@@ -610,10 +610,9 @@ AI-Powered-Email-Spam-Detection-and-Threat-Analysis/
 └── .env.example / .gitignore
 ```
 
-Media formats in repo: **PNG** (screenshots, logo), **ICO** (favicon), plus
-tracked demo assets `docs/demo.mp4` (8.3 MB) and `docs/demo-poster.jpg` — the
-old "no JPGs ship" claim was false. Category/risk icons are Font Awesome
-classes + emoji (see legend above), not image files.
+Media formats in repo: **PNG** (screenshots, logo) and **ICO** (favicon).
+Category/risk icons are Font Awesome classes + emoji (see legend above), not
+image files.
 
 </details>
 

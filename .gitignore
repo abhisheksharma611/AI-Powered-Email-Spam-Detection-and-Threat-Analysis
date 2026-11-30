@@ -159,6 +159,12 @@ Thumbs.db
 
 # Open-source hygiene: reports, docs sources, diagrams, one-off scripts (never commit)
 Phase 3 Report/
+docs/specs/
+docs/superpowers/plans/
+docs/ui-check/
+docs/PROJECT_STATE.md
+docs/demo.mp4
+docs/demo-poster.jpg
 *.pdf
 *.docx
 IEEE Papers/
