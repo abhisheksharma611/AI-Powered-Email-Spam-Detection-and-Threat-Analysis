@@ -158,6 +158,7 @@ models/venv/
 Thumbs.db
 
 # Open-source hygiene: reports, docs sources, diagrams, one-off scripts (never commit)
+Phase 3 Report/
 *.pdf
 *.docx
 IEEE Papers/

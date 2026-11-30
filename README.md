@@ -542,42 +542,15 @@ including a complete email/OAuth root, idempotent historical revisions, the
 updated-at trigger revision, per-user ownership reconciliation, and action
 idempotency/cancellation/retry fields.
 
-## 🧪 Testing & CI
+## ✅ Continuous Integration
 
-`.github/workflows/ci.yml` installs `requirements-test.txt`, compiles the app,
-models, utilities, and migrations, performs a fresh `flask db upgrade`, and runs
-`python -m pytest "Phase 3 Report/tests" -q`. Migration or test failures are no
-longer suppressed. The dependency manifest selects `onnxruntime-directml` on
-Windows and the portable CPU `onnxruntime` package on Linux, so the Ubuntu runner
-does not attempt to install the Windows-only DirectML wheel.
+`.github/workflows/ci.yml` installs `requirements.txt`, compiles the app, models,
+utilities, and migrations, and performs a fresh `flask db upgrade` against a
+scratch SQLite database. The dependency manifest selects `onnxruntime-directml`
+on Windows and the portable CPU `onnxruntime` package on Linux.
 
-For local tests:
-
-```powershell
-pip install -r requirements-test.txt
-python -m pytest "Phase 3 Report/tests" -q
-```
-
-`Phase 3 Report/tests/conftest.py` selects a temporary SQLite database and runs
-Alembic before any app import, so tests do not bind to live `emails.db`. Do not
-reassign `DATABASE_URL` in individual test modules after app import. Destructive
-fixtures must use their own isolated Flask engine. The latest full suite passed
-**708 tests, 3 skipped, 23 existing dependency/legacy warnings in 27.14s** on
-2026-11-30; earlier counts in dated docs are historical. Python compilation and
-the staged diff checks also passed. A fresh scratch migration reached
-`add_action_durability` with nine application tables. The final palette pass used
-scratch-browser evidence under `models/_backup/browser_evidence_ui_badge_2026-11-29/`;
-the approved values are defined in `static/css/style.css`.
-
-Authenticated Microsoft Edge verification covered Dashboard, Analytics, Results,
-email detail, and Threat Console at **1440×1000** and **390×844**, each in light
-and dark mode. The UI parity pass saved **38 screenshots** plus a contact sheet
-under `models/_backup/browser_evidence_ui_parity_2026-11-29/`, including all six
-categories in the desktop table, mobile cards, Results modal, and standalone
-detail. Bulk selection, active filters, disabled colors, Analytics sticky pills,
-and Threat Console keyboard scrolling were verified without live mailbox writes.
-The literal category palette intentionally keeps exact cross-page colors; small
-footer and heading text on white can fall below WCAG AA, an accepted trade-off.
+Report deliverables, local test artifacts, screenshots, datasets, model binaries,
+and private runtime files are intentionally excluded from GitHub.
 
 ## 📁 Folder Structure
 
@@ -591,13 +564,7 @@ AI-Powered-Email-Spam-Detection-and-Threat-Analysis/
 │   │   ├── bug_report.md
 │   │   └── feature_request.md
 │   └── workflows/
-│       └── ci.yml                    # compile + fresh migration + pytest, no deploy
-├── coder/                            # scratch verification helpers, no app imports
-│   ├── README.md                     # what each helper does and its safe scope
-│   ├── ui_badge_server.py            # scratch Flask server + fake Gmail
-│   ├── ui_badge_check.py             # Playwright computed-style verifier
-│   ├── ui_badge_*.py                 # one-off diagnostics
-│   └── navbar_active_options.html    # five-option active-pill sheet
+│       └── ci.yml                    # compile + fresh migration, no deploy
 ├── docs/
 │   └── screenshots/
 │       ├── landing.png               # landing page (PNG)
@@ -670,7 +637,7 @@ classes + emoji (see legend above), not image files.
   live-inbox outcome is still pending.
 - **The 0.90 RoBERTa / 0.10 ensemble fusion is measured-inert.** On the
   2,055-row holdout the blend changed **0 of 2,055** predictions (branches
-  disagreed on 61 of them; stored in `Phase 3 Report/measured_results.py`).
+  disagreed on 61 of them in the stored holdout measurement).
   It changes the confidence number, never the winner. Kept per explicit user
   decision — not because it helps.
 - **Current measured holdout:** fused accuracy **98.00%**, phishing recall
@@ -691,9 +658,8 @@ classes + emoji (see legend above), not image files.
 - `models/roberta_model.py` defaults to `max_len=384` while training and
   evaluation used `320`; inference is consistent within itself either way, but
   the two paths are not bitwise-identical in truncation.
-- CPU inference latency was not measured; the GPU-host figures stored in
-  `Phase 3 Report/measured_results.py` are ≈ 9 ms (RoBERTa) / ≈ 17 ms (fused)
-  per mail.
+- CPU inference latency was not measured; the stored GPU-host figures are
+  ≈ 9 ms (RoBERTa) / ≈ 17 ms (fused) per mail.
 - `torch` cannot be imported on the maintainer's machine as of 2026-11-14
   (Windows Application Control policy, `WinError 4551`). This blocks training
   and ONNX export, not the ONNX-based serving path.
