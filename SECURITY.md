@@ -6,9 +6,9 @@ Latest `main` only. This is a college major project; security fixes land on `mai
 
 ## What This App Touches
 
-- Gmail **read-only** (`gmail.readonly`). No send, delete, or label writes.
-- Google OAuth tokens stay **local** (server-side session + encrypted store). They are never committed.
-- SQLite `emails.db` may contain real subjects/senders. Never attach it to issues.
+- Gmail modification access (`gmail.modify`). Scanning reads mail; label, quarantine, block, undo, and delayed delete happen only after an authenticated owner reviews and explicitly consents to each action.
+- OAuth access/refresh tokens stay in the server-side session cache. Refresh tokens are also stored in the local SQLite `oauth_store` table for later scans and the delete worker. These local stores are not encrypted at rest; protect the host and never commit or attach them.
+- SQLite `emails.db` and `flask_session/` may contain real subjects, senders, or tokens. Never attach either to issues.
 
 ## Do Not Post in Issues
 

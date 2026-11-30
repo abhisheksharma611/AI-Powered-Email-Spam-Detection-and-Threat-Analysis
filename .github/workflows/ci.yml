@@ -8,6 +8,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -r requirements.txt
-      - run: python -m compileall app.py config.py models utils
-      - run: flask db upgrade || true
+      - run: pip install -r requirements-test.txt
+      - run: python -m compileall app.py config.py models utils migrations
+      - name: Verify fresh migration
+        env:
+          DATABASE_URL: sqlite:///${{ runner.temp }}/spam-protection-ci.db
+        run: flask db upgrade
+      - name: Run tests on a scratch database
+        env:
+          FLASK_SECRET_KEY: ci-test-secret
+        run: python -m pytest "Phase 3 Report/tests" -q
