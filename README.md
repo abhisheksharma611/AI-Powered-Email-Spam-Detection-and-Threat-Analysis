@@ -560,7 +560,7 @@ python -m pytest "Phase 3 Report/tests" -q
 Alembic before any app import, so tests do not bind to live `emails.db`. Do not
 reassign `DATABASE_URL` in individual test modules after app import. Destructive
 fixtures must use their own isolated Flask engine. The latest full suite passed
-**708 tests, 3 skipped, 23 existing dependency/legacy warnings in 138.93s** on
+**708 tests, 3 skipped, 23 existing dependency/legacy warnings in 27.14s** on
 2026-11-30; earlier counts in dated docs are historical. Python compilation and
 the staged diff checks also passed. A fresh scratch migration reached
 `add_action_durability` with nine application tables. The final palette pass used
