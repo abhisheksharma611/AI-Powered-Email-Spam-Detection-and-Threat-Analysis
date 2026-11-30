@@ -6,9 +6,10 @@ import logging
 from scipy.sparse import hstack
 
 from models.utils.preprocessing import preprocess_text, extract_engineered_features
-from models.roberta_model import get_roberta_model, MODEL_DIR
+from models.roberta_model import get_roberta_model, MODEL_DIR, ONNX_MODEL_PATH
 from utils.domain_intel import DOMAIN_BOOST_CAP
 from utils.attachment_intel import ATTACHMENT_BOOST_CAP
+from utils.risk import risk_level_for_score
 
 logger = logging.getLogger(__name__)
 
@@ -16,7 +17,6 @@ logger = logging.getLogger(__name__)
 # CWD-relative ('models/best_roberta_model.pth'), so launching the app from any
 # other directory silently skipped every model -- see the note in
 # roberta_model.py for the measured before/after.
-ROBERTA_PATH = os.path.join(MODEL_DIR, 'best_roberta_model.pth')
 ENSEMBLE_PATH = os.path.join(MODEL_DIR, 'ensemble_model.joblib')
 VECTORIZER_PATH = os.path.join(MODEL_DIR, 'vectorizer.joblib')
 ENCODER_PATH = os.path.join(MODEL_DIR, 'encoder.joblib')
@@ -37,6 +37,10 @@ BASE_RISKS = {
 # out of that prefix rather than taking a separate argument, so what it checks
 # cannot drift from what the model actually saw.
 _SENDER_PREFIX_RE = re.compile(r'^sender:([^\s]+)\s*', re.I)
+
+
+class ModelUnavailableError(RuntimeError):
+    """Raised when neither classifier branch can produce evidence."""
 
 
 def sender_domain_from_prefix(text):
@@ -71,9 +75,8 @@ class Predictor:
         self._load_models()
 
     def _load_models(self):
-        # Load RoBERTa
-        roberta_path = ROBERTA_PATH
-        if os.path.exists(roberta_path):
+        # Serving uses the exported ONNX artifact; the training .pth is not required.
+        if os.path.exists(ONNX_MODEL_PATH):
             try:
                 self.roberta = get_roberta_model()
                 logger.info("RoBERTa model loaded successfully")
@@ -81,7 +84,7 @@ class Predictor:
                 logger.warning(f"Failed to load RoBERTa: {e}")
                 self.roberta = None
         else:
-            logger.error("RoBERTa weights not found at %s", roberta_path)
+            logger.error("RoBERTa ONNX model not found at %s", ONNX_MODEL_PATH)
 
         # Load Ensemble
         ensemble_path = ENSEMBLE_PATH
@@ -110,7 +113,7 @@ class Predictor:
             self.roberta is not None and getattr(self.roberta, 'is_loaded', False)
         )
 
-        if self.roberta is not None or self.ensemble_model is not None:
+        if self.roberta_healthy or self.ensemble_model is not None:
             self._is_trained = True
             available = []
             if self.roberta_healthy:
@@ -129,7 +132,7 @@ class Predictor:
                 "from the ensemble ALONE -- 10%% of the intended model. Expect "
                 "low confidences and wrong classes (newsletters -> phishing). "
                 "Fix: launch from the project root, or check that "
-                "models/best_roberta_model.pth and models/tokenizer_cache exist.",
+                "models/roberta_model.onnx and models/tokenizer_cache exist.",
                 err)
 
     @property
@@ -184,8 +187,7 @@ class Predictor:
             processed_texts = [preprocess_text(t) for t in texts]
             valid_indices = [i for i, t in enumerate(processed_texts) if t]
             if not valid_indices:
-                uniform = {cat: 1.0/len(CATEGORIES) for cat in CATEGORIES}
-                return [uniform for _ in texts]
+                return [None for _ in texts]
 
             valid_texts = [processed_texts[i] for i in valid_indices]
             tfidf_vecs = self.vectorizer.transform(valid_texts)
@@ -209,11 +211,6 @@ class Predictor:
                     cat_name = int_to_cat.get(int(class_label), str(class_label))
                     probs[cat_name] = float(raw_probs[idx][i])
                 results[result_idx] = probs
-
-            uniform = {cat: 1.0/len(CATEGORIES) for cat in CATEGORIES}
-            for i in range(len(texts)):
-                if results[i] is None:
-                    results[i] = uniform
 
             return results
         except Exception as e:
@@ -252,108 +249,37 @@ class Predictor:
         attachment = _clean(attachment_boost, ATTACHMENT_BOOST_CAP)
         return domain, attachment, domain + attachment
 
-    def predict_batch(self, texts, domain_boosts=None, attachment_boosts=None):
-        roberta_probs_list = self._get_roberta_probs_batch(texts)
-        ensemble_probs_list = self._get_ensemble_probs_batch(texts)
-
-        results = []
-        for i in range(len(texts)):
-            rp = roberta_probs_list[i] if roberta_probs_list else None
-            ep = ensemble_probs_list[i] if ensemble_probs_list else None
-
-            if rp is not None and ep is not None:
-                final_probs = {}
-                for cat in CATEGORIES:
-                    final_probs[cat] = 0.90 * rp.get(cat, 0) + 0.10 * ep.get(cat, 0)
-                source = 'roberta+ensemble'
-            elif rp is not None:
-                final_probs = rp
-                source = 'roberta'
-            elif ep is not None:
-                final_probs = ep
-                source = 'ensemble'
-            else:
-                final_probs = {cat: 1.0 / len(CATEGORIES) for cat in CATEGORIES}
-                source = 'uniform'
-
-            # A whole batch coming back 'ensemble' means the 90% model is gone.
-            # Log it once per batch rather than per email, so the cause is visible
-            # in the log even though the rows themselves look plausible.
-            if source == 'ensemble' and not getattr(self, '_warned_degraded', False):
-                self._warned_degraded = True
-                logger.error(
-                    "Predicting from the ENSEMBLE ALONE for this batch -- RoBERTa "
-                    "is not contributing. Confidence and classes will both be "
-                    "materially wrong.")
-
-            category = max(final_probs, key=final_probs.get)
-            confidence = final_probs[category]
-
-            # Phase 5 guard. The model now sees the sender, which means a
-            # spoofed From: header is a new way to get a threat verdict flipped
-            # to 'legitimate'. Training-time spoof rows teach the rule; this
-            # enforces it, and enforces it on the FUSED probability so neither
-            # branch can veto it.
-            category, guard = self._apply_body_overrides_domain(
-                final_probs, category, texts[i])
-
-            risk_score = self._calc_risk(final_probs, category)
-            risk_level = self.get_risk_level(risk_score, category)
-            is_spam = category != 'legitimate'
-
-            domain_boost = domain_boosts[i] if domain_boosts and i < len(domain_boosts) else 0
-            attachment_boost = (attachment_boosts[i] if attachment_boosts
-                                and i < len(attachment_boosts) else 0)
-            domain, attachment, signal_boost = self._clamp_signal_boosts(
-                domain_boost, attachment_boost)
-
-            item = {
-                'category': category,
-                'probabilities': final_probs,
-                'risk_score': risk_score,
-                'risk_level': risk_level,
-                'is_spam': is_spam,
-                'confidence': confidence * 100,
-                'model_source': source,
-                'guard_applied': guard
-            }
-            if signal_boost:
-                item['domain_boost'] = domain
-                item['attachment_boost'] = attachment
-                item['signal_boost'] = signal_boost
-            results.append(item)
-
-        return results
-
-    def predict_single(self, text, domain_boost=0, attachment_boost=0):
-        roberta_probs = self._get_roberta_probs(text)
-        ensemble_probs = self._get_ensemble_probs(text)
-
+    def _combine_branches(self, roberta_probs, ensemble_probs):
         if roberta_probs is not None and ensemble_probs is not None:
-            final_probs = {}
-            for cat in CATEGORIES:
-                final_probs[cat] = 0.90 * roberta_probs.get(cat, 0) + 0.10 * ensemble_probs.get(cat, 0)
-            source = 'roberta+ensemble'
-        elif roberta_probs is not None:
-            final_probs = roberta_probs
-            source = 'roberta'
-        elif ensemble_probs is not None:
-            final_probs = ensemble_probs
-            source = 'ensemble'
-        else:
-            final_probs = {cat: 1.0 / len(CATEGORIES) for cat in CATEGORIES}
-            source = 'uniform'
+            final_probs = {
+                cat: 0.90 * roberta_probs.get(cat, 0)
+                + 0.10 * ensemble_probs.get(cat, 0)
+                for cat in CATEGORIES
+            }
+            return final_probs, 'roberta+ensemble'
+        if roberta_probs is not None:
+            return dict(roberta_probs), 'roberta'
+        if ensemble_probs is not None:
+            return dict(ensemble_probs), 'ensemble'
+        raise ModelUnavailableError(
+            'Classifier unavailable: neither RoBERTa nor the ensemble returned probabilities')
+
+    def _build_prediction(self, text, roberta_probs, ensemble_probs,
+                          domain_boost=0, attachment_boost=0):
+        final_probs, source = self._combine_branches(roberta_probs, ensemble_probs)
+        if source == 'ensemble' and not getattr(self, '_warned_degraded', False):
+            self._warned_degraded = True
+            logger.error(
+                "Predicting from the ENSEMBLE ALONE -- RoBERTa is not contributing. "
+                "Confidence and classes may be materially wrong.")
 
         category = max(final_probs, key=final_probs.get)
-        confidence = final_probs[category]
-
-        # Same guard as the batch path -- see _apply_body_overrides_domain.
         category, guard = self._apply_body_overrides_domain(
             final_probs, category, text)
-
+        confidence = final_probs.get(category, 0.0)
         risk_score = self._calc_risk(final_probs, category)
         risk_level = self.get_risk_level(risk_score, category)
-        is_spam = category != 'legitimate'
+        is_spam = category in ('spam', 'phishing', 'malware')
         domain, attachment, signal_boost = self._clamp_signal_boosts(
             domain_boost, attachment_boost)
 
@@ -365,13 +291,34 @@ class Predictor:
             'is_spam': is_spam,
             'confidence': confidence * 100,
             'model_source': source,
-            'guard_applied': guard
+            'degraded': source != 'roberta+ensemble',
+            'guard_applied': guard,
         }
         if signal_boost:
             result['domain_boost'] = domain
             result['attachment_boost'] = attachment
             result['signal_boost'] = signal_boost
         return result
+
+    def predict_batch(self, texts, domain_boosts=None, attachment_boosts=None):
+        roberta_probs_list = self._get_roberta_probs_batch(texts)
+        ensemble_probs_list = self._get_ensemble_probs_batch(texts)
+
+        results = []
+        for i, text in enumerate(texts):
+            rp = roberta_probs_list[i] if roberta_probs_list else None
+            ep = ensemble_probs_list[i] if ensemble_probs_list else None
+            domain_boost = domain_boosts[i] if domain_boosts and i < len(domain_boosts) else 0
+            attachment_boost = (attachment_boosts[i] if attachment_boosts
+                                and i < len(attachment_boosts) else 0)
+            results.append(self._build_prediction(
+                text, rp, ep, domain_boost, attachment_boost))
+        return results
+
+    def predict_single(self, text, domain_boost=0, attachment_boost=0):
+        return self._build_prediction(
+            text, self._get_roberta_probs(text), self._get_ensemble_probs(text),
+            domain_boost, attachment_boost)
 
     # ------------------------------------------------------------------
     # Phase 5 serve-time guard
@@ -416,6 +363,10 @@ class Predictor:
             r'enable (?:content|macros)', r'disable protected view',
             r'allow macros', r'run the (?:installer|setup)',
         )),
+        ('shortened_link', (
+            r'\b(?:bit\.ly|tinyurl\.com|t\.co|goo\.gl|rebrand\.ly|'
+            r'shorturl\.at|ow\.ly|is\.gd|buff\.ly|cutt\.ly)/',
+        )),
     )
 
     def _apply_body_overrides_domain(self, final_probs, category, text):
@@ -433,12 +384,32 @@ class Predictor:
                     hits.append(name)
                     break
 
+        # Time-limited OTP messages are authentication notices, not credential requests.
+        time_limited_code = (re.search(r'\bcode\b', low)
+                             and re.search(r'\bvalid for\b|\bvalid until\b|\bexpires?\b', low))
+        if time_limited_code and 'credential' in hits:
+            hits.remove('credential')
+
         if not hits:
             return category, None
 
         # malware lure outranks the others: a request to enable macros is a
         # stronger signal than the urgency wording that usually accompanies it.
         escalated = 'malware' if 'malware_lure' in hits else 'phishing'
+        if final_probs is not None and escalated != category:
+            # Body evidence overrode the trusted domain. The winning probability
+            # must follow the escalated verdict or risk/confidence stay at the
+            # pre-guard branch's tiny probability.
+            final_probs[escalated] = max(
+                float(final_probs.get(escalated) or 0.0), 0.9)
+            others = [key for key in final_probs if key != escalated]
+            other_total = sum(float(final_probs[key]) for key in others)
+            remaining = max(0.0, 1.0 - final_probs[escalated])
+            for key in others:
+                if other_total > 0:
+                    final_probs[key] = float(final_probs[key]) / other_total * remaining
+                else:
+                    final_probs[key] = remaining / max(1, len(others))
         domain = sender_domain_from_prefix(text)
         guard = {
             'markers': hits,
@@ -453,7 +424,7 @@ class Predictor:
         return escalated, guard
 
     def _calc_risk(self, probs, category):
-        confidence = max(probs.values()) if probs else 0.5
+        confidence = probs.get(category, 0.0) if probs else 0.0
         base_risk = BASE_RISKS.get(category, 40)
         risk_score = base_risk * confidence
         if confidence < 0.25:
@@ -461,13 +432,7 @@ class Predictor:
         return min(max(int(risk_score), 0), 100)
 
     def get_risk_level(self, risk_score, category=None):
-        # 70, not 61: this must agree with calculate_urgency_level() in
-        # utils/helpers.py so risk and urgency use one scale everywhere.
-        if risk_score >= 70:
-            return 'High'
-        elif risk_score >= 41:
-            return 'Medium'
-        return 'Low'
+        return risk_level_for_score(risk_score)
 
     def get_category_info(self, category):
         info = {

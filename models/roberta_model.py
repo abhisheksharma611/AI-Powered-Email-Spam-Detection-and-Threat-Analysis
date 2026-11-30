@@ -11,8 +11,8 @@ logger = logging.getLogger(__name__)
 # loaded from best_roberta_model.pth through PyTorch. ONNX Runtime is used at serve
 # time because its DLLs are code-signed and pass Windows Smart App Control.
 MODEL_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_MODEL_PATH = os.path.join(MODEL_DIR, 'best_roberta_model.pth')
 ONNX_MODEL_PATH = os.path.join(MODEL_DIR, 'roberta_model.onnx')
+DEFAULT_MODEL_PATH = ONNX_MODEL_PATH
 TOKENIZER_CACHE = os.path.join(MODEL_DIR, 'tokenizer_cache')
 
 CATEGORY_NAMES = {
@@ -60,13 +60,13 @@ class RobertaModel:
             else:
                 self.tokenizer = RobertaTokenizer.from_pretrained('roberta-base', local_files_only=True)
 
-            if not os.path.exists(ONNX_MODEL_PATH):
-                raise FileNotFoundError('ONNX model missing: %s' % ONNX_MODEL_PATH)
+            if not os.path.exists(model_path):
+                raise FileNotFoundError('ONNX model missing: %s' % model_path)
 
             providers = ['CPUExecutionProvider']
             if 'DmlExecutionProvider' in ort.get_available_providers():
                 providers.insert(0, 'DmlExecutionProvider')
-            self.session = ort.InferenceSession(ONNX_MODEL_PATH, providers=providers)
+            self.session = ort.InferenceSession(model_path, providers=providers)
             self.model = self.session
             self.device = _Device('cuda' if providers[0] == 'DmlExecutionProvider' else 'cpu')
             self.is_loaded = True
@@ -105,12 +105,13 @@ class RobertaModel:
 
     def predict_proba(self, text):
         if not self.is_loaded:
-            return {cat: 1.0/6 for cat in CATEGORY_NAMES.values()}
+            return None
         try:
             probs = self._run(self._tokenize(text))
             return {CATEGORY_NAMES[i]: float(probs[0][i]) for i in range(6)}
-        except Exception:
-            return {cat: 1.0/6 for cat in CATEGORY_NAMES.values()}
+        except Exception as exc:
+            logger.warning('RoBERTa inference failed: %s', exc)
+            return None
 
     def predict_batch(self, texts, batch_size=None):
         results = []
@@ -132,8 +133,7 @@ class RobertaModel:
 
     def predict_proba_batch(self, texts, batch_size=None):
         if not self.is_loaded:
-            uniform = {cat: 1.0/6 for cat in CATEGORY_NAMES.values()}
-            return [uniform for _ in texts]
+            return None
 
         results = []
         if batch_size is None:
@@ -145,10 +145,9 @@ class RobertaModel:
                 probs = self._run(self._tokenize(batch))
                 for j in range(len(batch)):
                     results.append({CATEGORY_NAMES[k]: float(probs[j][k]) for k in range(6)})
-        except Exception as e:
-            print(f"predict_proba_batch failed: {e}")
-            uniform = {cat: 1.0/6 for cat in CATEGORY_NAMES.values()}
-            return [uniform for _ in texts]
+        except Exception as exc:
+            logger.warning('RoBERTa batch inference failed: %s', exc)
+            return None
 
         return results
 

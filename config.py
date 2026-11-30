@@ -1,4 +1,5 @@
 import os
+from cachelib.file import FileSystemCache
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -25,6 +26,15 @@ class Config:
     else:
         SQLALCHEMY_DATABASE_URI = f'sqlite:///{os.path.join(BASE_DIR, "emails.db")}'
     SQLALCHEMY_TRACK_MODIFICATIONS = False
+
+    # Forwarded headers are ignored unless the immediate peer is listed here.
+    TRUSTED_PROXY_IPS = tuple(
+        value.strip() for value in os.environ.get('TRUSTED_PROXY_IPS', '').split(',')
+        if value.strip())
+    RATE_LIMIT_MAX_KEYS = max(1, int(os.environ.get('RATE_LIMIT_MAX_KEYS', '4096')))
+    ANALYSIS_TASK_RETENTION_SECONDS = max(
+        60, int(os.environ.get('ANALYSIS_TASK_RETENTION_SECONDS', '3600')))
+    MAX_ANALYSIS_TASKS = max(1, int(os.environ.get('MAX_ANALYSIS_TASKS', '1000')))
     
     # OAuth 2.0 Configuration
     OAUTH2_PROVIDERS = {
@@ -33,7 +43,9 @@ class Config:
             'client_secret': GOOGLE_CLIENT_SECRET,
             'server_metadata_url': 'https://accounts.google.com/.well-known/openid-configuration',
             'client_kwargs': {
-                'scope': 'openid email profile https://www.googleapis.com/auth/gmail.readonly',
+                'scope': ('openid email profile '
+                          'https://www.googleapis.com/auth/gmail.modify '
+                          'https://www.googleapis.com/auth/gmail.settings.basic'),
                 'access_type': 'offline',
                 'prompt': 'consent',
             }
@@ -42,7 +54,8 @@ class Config:
     
     # Gmail API Configuration
     SCOPES = [
-        'https://www.googleapis.com/auth/gmail.readonly',
+        'https://www.googleapis.com/auth/gmail.modify',
+        'https://www.googleapis.com/auth/gmail.settings.basic',
         'https://www.googleapis.com/auth/userinfo.email',
         'https://www.googleapis.com/auth/userinfo.profile',
         'openid'
@@ -65,9 +78,18 @@ class Config:
     # NVIDIA_NIM_API_KEY = os.environ.get('NVIDIA_NIM_API_KEY')
     # NVIDIA_NIM_MODEL = os.environ.get('NVIDIA_NIM_MODEL')
     
-    # Session Configuration
-    SESSION_TYPE = 'filesystem'
-    PERMANENT_SESSION_LIFETIME = 3600  # 1 hour
+    # Server-side sessions keep OAuth tokens out of browser-readable cookies.
+    SESSION_TYPE = 'cachelib'
+    SESSION_FILE_DIR = os.environ.get(
+        'SESSION_FILE_DIR', os.path.join(BASE_DIR, 'flask_session'))
+    SESSION_CACHELIB = FileSystemCache(
+        SESSION_FILE_DIR, threshold=500, mode=0o600, default_timeout=3600)
+    SESSION_PERMANENT = True
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = 'Lax'
+    SESSION_COOKIE_SECURE = os.environ.get('SESSION_COOKIE_SECURE', '').lower() in (
+        '1', 'true', 'yes')
+    PERMANENT_SESSION_LIFETIME = 3600
     
 class DevelopmentConfig(Config):
     DEBUG = False  # Disabled to prevent Flask reloader from reloading models

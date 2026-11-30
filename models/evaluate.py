@@ -1,390 +1,283 @@
-import pandas as pd
-import numpy as np
-import joblib
-import os
-import time
+"""Evaluate the deployed ONNX RoBERTa and sklearn ensemble paths.
+
+Training still uses PyTorch, but serving and this evaluator do not. Every row is
+shaped through utils.gmail_client.prepare_for_model at the serving word cap, then
+scored by the same branch and body-guard code used by models.predictor.
+"""
 import argparse
-import torch
-import torch.nn as nn
-from torch.utils.data import Dataset, DataLoader
-from transformers import RobertaTokenizer, RobertaForSequenceClassification
-from sklearn.metrics import (
-    accuracy_score, precision_score, recall_score,
-    f1_score, confusion_matrix, classification_report
-)
-from scipy.sparse import hstack
-
+import os
+from pathlib import Path
 import sys
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from models.utils.preprocessing import preprocess_text, extract_engineered_features
-from models.predictor import Predictor
-from utils.gmail_client import MODEL_INPUT_MAX_WORDS, prepare_for_model
-
-import warnings
-warnings.filterwarnings('ignore')
-
-# ─── Config ──────────────────────────────────────────────────────
-TEST_SET_PATH = 'models/test_set.csv'
-ROBERTA_MODEL_PATH = 'models/best_roberta_model.pth'
-ENSEMBLE_MODEL_PATH = 'models/ensemble_model.joblib'
-VECTORIZER_PATH = 'models/vectorizer.joblib'
-ENCODER_PATH = 'models/encoder.joblib'
-
-# Must match models/roberta_train.py. A model scored under a different ceiling
-# than it was fitted under is not being measured.
-MAX_LEN = 320
-BATCH_SIZE = 16
-# Must match models/roberta_train.py, for the same reason.
-TRAIN_MAX_WORDS = 150
-
-CATEGORY_NAMES = {0: 'Spam', 1: 'Not Spam', 2: 'Promotion', 3: 'Malware', 4: 'Newsletter', 5: 'Phishing'}
-CATEGORY_IDS = {'Spam': 0, 'Not Spam': 1, 'Promotion': 2, 'Malware': 3, 'Newsletter': 4, 'Phishing': 5}
-CATEGORY_ORDER = ['Spam', 'Not Spam', 'Promotion', 'Malware', 'Newsletter', 'Phishing']
-
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+import time
 
 
-class EmailDataset(Dataset):
-    def __init__(self, texts, labels, tokenizer, max_len, senders=None):
-        self.texts = texts
-        self.labels = labels
-        self.tokenizer = tokenizer
-        self.max_len = max_len
-        # senders must match the trainer's, otherwise the holdout is scored on a
-        # string shape the model was never fitted to read.
-        self.senders = senders
+MODEL_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = MODEL_DIR.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-    def __len__(self):
-        return len(self.texts)
+# Predictor's transitive imports may initialise Flask-SQLAlchemy. Keep direct
+# evaluator runs off the live database; pytest already supplies its own scratch
+# URL before importing this module.
+os.environ.setdefault('DATABASE_URL', 'sqlite:///:memory:')
 
-    def __getitem__(self, idx):
-        # Same shaping the trainer applies, so the holdout is scored on the text
-        # the model was fitted to read rather than on a raw CSV string.
-        sender = self.senders[idx] if self.senders is not None else None
-        text = prepare_for_model(str(self.texts[idx]), TRAIN_MAX_WORDS, sender=sender)
-        label = self.labels[idx]
-        encoding = self.tokenizer(
-            text, add_special_tokens=True, max_length=self.max_len,
-            return_token_type_ids=False, padding='max_length',
-            truncation=True, return_attention_mask=True, return_tensors='pt',
-        )
-        return {
-            'input_ids': encoding['input_ids'].flatten(),
-            'attention_mask': encoding['attention_mask'].flatten(),
-            'labels': torch.tensor(label, dtype=torch.long)
-        }
+from utils.gmail_client import MODEL_INPUT_MAX_WORDS, prepare_for_model  # noqa: E402
+
+
+TEST_SET_PATH = MODEL_DIR / 'test_set.csv'
+ONNX_MODEL_PATH = MODEL_DIR / 'roberta_model.onnx'
+ENSEMBLE_MODEL_PATH = MODEL_DIR / 'ensemble_model.joblib'
+VECTORIZER_PATH = MODEL_DIR / 'vectorizer.joblib'
+ENCODER_PATH = MODEL_DIR / 'encoder.joblib'
+
+CATEGORY_NAMES = {
+    0: 'spam', 1: 'legitimate', 2: 'promotion',
+    3: 'malware', 4: 'newsletter', 5: 'phishing',
+}
+DISPLAY_NAMES = {
+    0: 'Spam', 1: 'Not Spam', 2: 'Promotion',
+    3: 'Malware', 4: 'Newsletter', 5: 'Phishing',
+}
+CATEGORY_IDS = {name: label for label, name in CATEGORY_NAMES.items()}
+CATEGORY_ORDER = [DISPLAY_NAMES[label] for label in range(6)]
 
 
 def print_header(title):
-    print("\n" + "=" * 70)
+    print('\n' + '=' * 70)
     print(title)
-    print("=" * 70)
+    print('=' * 70)
 
 
-def print_metrics(y_true, y_pred, model_name):
-    acc = accuracy_score(y_true, y_pred)
-    prec_macro = precision_score(y_true, y_pred, average='macro')
-    prec_weighted = precision_score(y_true, y_pred, average='weighted')
-    rec_macro = recall_score(y_true, y_pred, average='macro')
-    rec_weighted = recall_score(y_true, y_pred, average='weighted')
-    f1_macro = f1_score(y_true, y_pred, average='macro')
-    f1_weighted = f1_score(y_true, y_pred, average='weighted')
-    conf = confusion_matrix(y_true, y_pred)
-
-    print(f"\n  {'=' * 50}")
-    print(f"  {model_name}")
-    print(f"  {'=' * 50}")
-    print(f"  Accuracy:           {acc:.4f} ({acc*100:.2f}%)")
-    print(f"  Precision (macro):  {prec_macro:.4f}")
-    print(f"  Precision (wtd):    {prec_weighted:.4f}")
-    print(f"  Recall (macro):     {rec_macro:.4f}")
-    print(f"  Recall (wtd):       {rec_weighted:.4f}")
-    print(f"  F1 Score (macro):   {f1_macro:.4f}")
-    print(f"  F1 Score (wtd):     {f1_weighted:.4f}")
-
-    print(f"\n  Confusion Matrix:")
-    print("  " + "-" * 55)
-    header = "          " + " ".join([f"{CATEGORY_NAMES[i][:5]:>5}" for i in range(6)])
-    print(header)
-    for i, row in enumerate(conf):
-        print(f"  {CATEGORY_NAMES[i][:10]:>10} " + " ".join([f"{val:>5}" for val in row]))
-
-    print(f"\n  Per-Class Report:")
-    print(classification_report(y_true, y_pred, target_names=CATEGORY_ORDER))
-
-    return {
-        'accuracy': acc, 'precision_macro': prec_macro, 'precision_weighted': prec_weighted,
-        'recall_macro': rec_macro, 'recall_weighted': rec_weighted,
-        'f1_macro': f1_macro, 'f1_weighted': f1_weighted
-    }
+def _sender_values(df):
+    import pandas as pd
+    if 'sender_email' not in df.columns:
+        return [None] * len(df)
+    return [None if pd.isna(value) else value for value in df['sender_email']]
 
 
-def evaluate_roberta(df):
-    print_header("EVALUATING ROBERTA MODEL")
-
-    # Load tokenizer
-    print("\nLoading tokenizer...")
-    tokenizer = RobertaTokenizer.from_pretrained('roberta-base')
-
-    # Load model
-    print(f"Loading model from {ROBERTA_MODEL_PATH}...")
-    model = RobertaForSequenceClassification.from_pretrained('roberta-base', num_labels=6)
-    model.load_state_dict(torch.load(ROBERTA_MODEL_PATH, map_location=device))
-    model = model.to(device)
-    model.eval()
-    print(f"  Model loaded on {device}")
-
-    # Convert category strings to labels
-    y_true = df['label'].values
-
-    # Create DataLoader
-    dataset = EmailDataset(
-        texts=df['text'].values, labels=y_true,
-        tokenizer=tokenizer, max_len=MAX_LEN,
-        senders=df['sender_email'].values if 'sender_email' in df.columns else None
-    )
-    loader = DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=False)
-
-    # Evaluate
-    print("\nRunning evaluation...")
-    all_preds = []
-    eval_start = time.time()
-
-    with torch.no_grad():
-        for batch in loader:
-            input_ids = batch['input_ids'].to(device)
-            attention_mask = batch['attention_mask'].to(device)
-            labels = batch['labels'].to(device)
-
-            if torch.cuda.is_available():
-                with torch.cuda.amp.autocast():
-                    outputs = model(input_ids=input_ids, attention_mask=attention_mask)
-            else:
-                outputs = model(input_ids=input_ids, attention_mask=attention_mask)
-
-            preds = torch.argmax(outputs.logits, dim=1)
-            all_preds.extend(preds.cpu().numpy())
-
-    eval_time = time.time() - eval_start
-
-    metrics = print_metrics(y_true, all_preds, "ROBERTA-BASE (6-Class)")
-
-    # Inference benchmark
-    print_header("ROBERTA INFERENCE BENCHMARK")
-
-    print(f"\n  Samples evaluated: {len(df):,}")
-    print(f"  Total time:        {eval_time:.4f}s")
-    print(f"  Avg per sample:    {eval_time/len(df)*1000:.2f} ms")
-    print(f"  Throughput:        {len(df)/eval_time:.1f} emails/sec")
-
-    return metrics
-
-
-def evaluate_ensemble(df):
-    print_header("EVALUATING ENSEMBLE MODEL")
-
-    # Load model files
-    print("\nLoading ensemble model...")
-    model = joblib.load(ENSEMBLE_MODEL_PATH)
-    vectorizer = joblib.load(VECTORIZER_PATH)
-    label_encoder = joblib.load(ENCODER_PATH)
-    print(f"  Model: {model.__class__.__name__}")
-    print(f"  TF-IDF features: {len(vectorizer.vocabulary_):,}")
-
-    # Process text
-    #
-    # TRAIN/SERVE FIX: this path used to run preprocess_text() on the RAW CSV
-    # column, with no prepare_for_model() and no sender. The vectorizer was fit
-    # on prepare_for_model() output (ensemble_train.py:135-140) and app.py
-    # serves prepare_for_model() output (app.py:735, :775), so scoring raw text
-    # measured the branch on an input shape it never sees -- a train/serve skew,
-    # not a property of the model. The skew was worth 6.13 accuracy points and
-    # 21.13 points of Spam recall on the 2,055-row holdout: it reported 75
-    # Spam-as-Not-Spam errors where the deployed path makes 3.
-    #
-    # The cap is MODEL_INPUT_MAX_WORDS (200) rather than TRAIN_MAX_WORDS (150)
-    # because ensemble_train.py passes no cap and therefore fit the vectorizer
-    # on the 200-word default; using 150 here would score a second skew.
-    print("\nPreparing text (prepare_for_model, matching training and serving)...")
-    senders = (df['sender_email'].values if 'sender_email' in df.columns
-               else np.array([None] * len(df), dtype=object))
-    df['text_for_tfidf'] = [
+def prepare_texts(df, include_sender=True):
+    """Build exactly the strings the deployed predictor receives."""
+    senders = _sender_values(df) if include_sender else [None] * len(df)
+    return [
         prepare_for_model(str(raw), MODEL_INPUT_MAX_WORDS, sender=sender)
         for raw, sender in zip(df['text'].values, senders)
     ]
-    # Engineered features take the same prepared text, because
-    # predictor.py:197 extracts them from the strings app.py hands it, and
-    # app.py hands it prepared strings.
-    df['text_processed'] = df['text_for_tfidf'].apply(preprocess_text)
-    df = df[df['text_processed'].str.len() > 0]
 
-    y_true = label_encoder.transform(df['label'].values)
 
-    # Vectorize
-    print("Vectorizing...")
-    X_tfidf = vectorizer.transform(df['text_processed'])
+def _require_branch(probabilities, count, branch):
+    if probabilities is None or len(probabilities) != count:
+        raise RuntimeError(
+            'Evaluation requires both classifier branches; '
+            f'{branch} returned no complete probabilities for {count} holdout rows')
+    return probabilities
 
-    # Engineered features
-    print("Extracting engineered features...")
-    X_eng = extract_engineered_features(df['text_for_tfidf'])
 
-    X_combined = hstack([X_tfidf, X_eng])
-    print(f"  Total features: {X_combined.shape[1]:,}")
+def predict_frame(df, predictor, include_sender=True):
+    """Return production predictions plus both real branch outputs for a frame.
 
-    # Evaluate
-    print("\nRunning evaluation...")
-    eval_start = time.time()
-    y_pred = model.predict(X_combined)
-    eval_time = time.time() - eval_start
+    A missing branch is an error, not a degraded measurement: the gate reports
+    the fixed 90:10 deployed fusion, never a single-source fallback.
+    """
+    texts = prepare_texts(df, include_sender=include_sender)
+    roberta = _require_branch(
+        predictor._get_roberta_probs_batch(texts), len(texts), 'RoBERTa ONNX')
+    ensemble = _require_branch(
+        predictor._get_ensemble_probs_batch(texts), len(texts), 'Ensemble')
+    if any(item is None for item in roberta + ensemble):
+        raise RuntimeError('Evaluation requires both classifier branches for every row')
 
-    metrics = print_metrics(y_true, y_pred, "ENSEMBLE (5-Classifiers Voting)")
+    results = [
+        predictor._build_prediction(text, roberta_probs, ensemble_probs)
+        for text, roberta_probs, ensemble_probs in zip(texts, roberta, ensemble)
+    ]
+    return {
+        'texts': texts,
+        'labels': df['label'].astype(int).tolist(),
+        'results': results,
+        'roberta_probabilities': roberta,
+        'ensemble_probabilities': ensemble,
+        'branch_predictions': {
+            'roberta': [max(item, key=item.get) for item in roberta],
+            'ensemble': [max(item, key=item.get) for item in ensemble],
+        },
+        'raw_fused_categories': [
+            max(item['probabilities'], key=item['probabilities'].get)
+            for item in results
+        ],
+    }
 
-    # Inference benchmark
-    print_header("ENSEMBLE INFERENCE BENCHMARK")
 
-    # Benchmark predict_proba as well (used by predictor.py)
-    print("Running predict_proba benchmark...")
-    proba_start = time.time()
-    _ = model.predict_proba(X_combined)
-    proba_time = time.time() - proba_start
+def _metric_payload(y_true, y_pred):
+    from sklearn.metrics import (
+        accuracy_score, f1_score, precision_score, recall_score,
+    )
+    true_ids = [CATEGORY_IDS[value] for value in y_true]
+    pred_ids = [CATEGORY_IDS[value] for value in y_pred]
+    return {
+        'accuracy': float(accuracy_score(true_ids, pred_ids)),
+        'precision_macro': float(precision_score(
+            true_ids, pred_ids, average='macro', zero_division=0)),
+        'precision_weighted': float(precision_score(
+            true_ids, pred_ids, average='weighted', zero_division=0)),
+        'recall_macro': float(recall_score(
+            true_ids, pred_ids, average='macro', zero_division=0)),
+        'recall_weighted': float(recall_score(
+            true_ids, pred_ids, average='weighted', zero_division=0)),
+        'f1_macro': float(f1_score(
+            true_ids, pred_ids, average='macro', zero_division=0)),
+        'f1_weighted': float(f1_score(
+            true_ids, pred_ids, average='weighted', zero_division=0)),
+    }
 
-    print(f"\n  Samples evaluated:     {len(df):,}")
-    print(f"  Predict time:          {eval_time:.4f}s")
-    print(f"  Predict+Proba time:    {proba_time:.4f}s")
-    print(f"  Avg per sample:        {eval_time/len(df)*1000:.2f} ms")
-    print(f"  Avg per sample (proba): {proba_time/len(df)*1000:.2f} ms")
-    print(f"  Throughput:            {len(df)/eval_time:.1f} emails/sec")
 
+def print_metrics(y_true, y_pred, model_name):
+    from sklearn.metrics import classification_report, confusion_matrix
+    metrics = _metric_payload(y_true, y_pred)
+    true_ids = [CATEGORY_IDS[value] for value in y_true]
+    pred_ids = [CATEGORY_IDS[value] for value in y_pred]
+
+    print(f'\n  Accuracy:           {metrics["accuracy"]:.4f} '
+          f'({metrics["accuracy"] * 100:.2f}%)')
+    print(f'  Precision (macro):  {metrics["precision_macro"]:.4f}')
+    print(f'  Precision (wtd):    {metrics["precision_weighted"]:.4f}')
+    print(f'  Recall (macro):     {metrics["recall_macro"]:.4f}')
+    print(f'  Recall (wtd):       {metrics["recall_weighted"]:.4f}')
+    print(f'  F1 Score (macro):   {metrics["f1_macro"]:.4f}')
+    print(f'  F1 Score (weighted):{metrics["f1_weighted"]:.4f}')
+
+    print('\n  Confusion Matrix:')
+    print('  ' + '-' * 55)
+    print('          ' + ' '.join(f'{name[:5]:>5}' for name in CATEGORY_ORDER))
+    for label, row in enumerate(confusion_matrix(
+            true_ids, pred_ids, labels=list(range(6)))):
+        print(f'  {DISPLAY_NAMES[label]:>10} ' + ' '.join(f'{value:>5}' for value in row))
+
+    print('\n  Per-Class Report:')
+    print(classification_report(
+        true_ids, pred_ids, labels=list(range(6)),
+        target_names=CATEGORY_ORDER, zero_division=0))
     return metrics
 
 
-def evaluate_orchestrator(df):
-    print_header("EVALUATING ORCHESTRATOR (90% RoBERTa + 10% Ensemble)")
+def _load_predictor(predictor):
+    if predictor is not None:
+        return predictor
+    # Lazy import keeps metric/harness imports independent of ONNX Runtime and
+    # lets --print-live-procedure work on a host where model DLLs are blocked.
+    from models.predictor import Predictor
+    return Predictor()
 
-    print("\nLoading Predictor (both models)...")
-    predictor = Predictor()
-    if not predictor.is_trained:
-        print("  ERROR: Predictor could not load models.")
-        return None
 
-    # Map Predictor's lowercase category names to label indices
-    cat_to_label = {
-        'spam': 0, 'legitimate': 1, 'promotion': 2,
-        'malware': 3, 'newsletter': 4, 'phishing': 5
-    }
+def evaluate_roberta(df, predictor=None):
+    print_header('EVALUATING ROBERTA ONNX MODEL')
+    predictor = _load_predictor(predictor)
+    if not predictor.roberta_healthy:
+        raise RuntimeError('RoBERTa ONNX is unavailable; refusing a fake evaluation')
 
-    y_true = df['label'].values
-    raw_texts = df['text'].values
-    senders = (df['sender_email'].values if 'sender_email' in df.columns
-               else np.array([None] * len(df), dtype=object))
-    y_pred = []
+    texts = prepare_texts(df)
+    probabilities = _require_branch(
+        predictor._get_roberta_probs_batch(texts), len(texts), 'RoBERTa ONNX')
+    predictions = [max(item, key=item.get) for item in probabilities]
+    truths = [CATEGORY_NAMES[int(label)] for label in df['label']]
+    return print_metrics(truths, predictions, 'ROBERTA ONNX (6-Class)')
 
-    print(f"Running orchestrator on {len(df):,} samples...")
-    eval_start = time.time()
 
-    for i, raw in enumerate(raw_texts):
-        # predict_single() consumes ALREADY-PREPARED text: it does not call
-        # prepare_for_model itself. app.py prepares first (app.py:735, :775)
-        # and passes the result, so this harness must do the same. Passing
-        # the raw column instead scores the deployed path on an input shape it
-        # never sees in production -- no sender, no truncation, no masking --
-        # which is a train/serve skew, not a property of the system.
-        text = prepare_for_model(str(raw), TRAIN_MAX_WORDS, sender=senders[i])
-        result = predictor.predict_single(text)
-        pred_cat = result['category']
-        y_pred.append(cat_to_label.get(pred_cat, -1))
+def evaluate_ensemble(df, predictor=None):
+    print_header('EVALUATING ENSEMBLE MODEL')
+    predictor = _load_predictor(predictor)
+    if predictor.ensemble_model is None:
+        raise RuntimeError('Ensemble is unavailable; refusing a fake evaluation')
 
-    eval_time = time.time() - eval_start
+    texts = prepare_texts(df)
+    probabilities = _require_branch(
+        predictor._get_ensemble_probs_batch(texts), len(texts), 'Ensemble')
+    predictions = [max(item, key=item.get) for item in probabilities]
+    truths = [CATEGORY_NAMES[int(label)] for label in df['label']]
+    return print_metrics(truths, predictions, 'ENSEMBLE (5-Classifiers Voting)')
 
-    metrics = print_metrics(y_true, y_pred, "ORCHESTRATOR (90% RoBERTa + 10% Ensemble)")
 
-    print_header("ORCHESTRATOR INFERENCE BENCHMARK")
-    print(f"\n  Samples evaluated:  {len(df):,}")
-    print(f"  Total time:         {eval_time:.4f}s")
-    print(f"  Avg per sample:     {eval_time/len(df)*1000:.2f} ms")
-    print(f"  Throughput:         {len(df)/eval_time:.1f} emails/sec")
+def evaluate_orchestrator(df, predictor=None):
+    print_header('EVALUATING ORCHESTRATOR (90% RoBERTa + 10% Ensemble)')
+    predictor = _load_predictor(predictor)
+    if not predictor.roberta_healthy or predictor.ensemble_model is None:
+        raise RuntimeError('Orchestrator evaluation requires both healthy branches')
 
+    started = time.time()
+    output = predict_frame(df, predictor)
+    truths = [CATEGORY_NAMES[label] for label in output['labels']]
+    predictions = [item['category'] for item in output['results']]
+    metrics = print_metrics(truths, predictions, 'ORCHESTRATOR (90:10 FUSION + GUARD)')
+    elapsed = time.time() - started
+    print(f'\n  Samples evaluated:  {len(df):,}')
+    print(f'  Total time:         {elapsed:.4f}s')
+    print(f'  Avg per sample:     {elapsed / len(df) * 1000:.2f} ms')
+    print(f'  Throughput:        {len(df) / elapsed:.1f} emails/sec')
     return metrics
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Evaluate trained models on blind test set')
+    parser = argparse.ArgumentParser(
+        description='Evaluate the deployed ONNX and ensemble models on the blind test set')
     parser.add_argument('--model', choices=['roberta', 'ensemble', 'both'], default='both',
-                        help='Which model to evaluate (default: both)')
+                        help='Which branch to evaluate (default: both)')
     parser.add_argument('--orchestrator', action='store_true',
-                        help='Evaluate the 65/35 weighted voting orchestrator')
+                        help='Evaluate the fixed 90:10 fusion and post-fusion body guard')
+    parser.add_argument('--test-set', type=Path, default=TEST_SET_PATH,
+                        help='Holdout CSV (default: models/test_set.csv)')
     args = parser.parse_args()
 
-    print("=" * 70)
-    print("MODEL EVALUATION ON BLIND TEST SET")
-    print("=" * 70)
+    print('=' * 70)
+    print('MODEL EVALUATION ON BLIND TEST SET (ONNX SERVING PATH)')
+    print('=' * 70)
+    if not args.test_set.exists():
+        print(f'  ERROR: Test set not found at {args.test_set}')
+        return 1
 
-    # Load test set
-    print("\nLoading test set...")
-    if not os.path.exists(TEST_SET_PATH):
-        print(f"  ERROR: Test set not found at {TEST_SET_PATH}")
-        print(f"  Run 'python models/roberta_train.py' first to create the test split.")
-        return
+    try:
+        # ONNX Runtime must initialise before pandas or sklearn in a plain
+        # Windows process; otherwise the DirectML DLL can fail before model load.
+        predictor = _load_predictor(None)
+        import pandas as pd
+        df = pd.read_csv(args.test_set)
+        required = {'text', 'label', 'category', 'sender_email'}
+        missing = required.difference(df.columns)
+        if missing:
+            print(f'  ERROR: Test set is missing columns: {sorted(missing)}')
+            return 1
+        df['label'] = df['label'].astype(int)
+        print(f'\n  Test set: {len(df):,} samples')
+        print(f'  Input cap: {MODEL_INPUT_MAX_WORDS} body words, sender domain prepended')
+        print('\n  Class distribution:')
+        for label, name in DISPLAY_NAMES.items():
+            print(f'    {name}: {int((df["label"] == label).sum())}')
 
-    df = pd.read_csv(TEST_SET_PATH)
-    df['label'] = df['label'].astype(int)
-    print(f"  Test set: {len(df):,} samples")
+        if args.orchestrator:
+            evaluate_orchestrator(df, predictor)
+        else:
+            results = {}
+            if args.model in ('roberta', 'both'):
+                results['roberta'] = evaluate_roberta(df, predictor)
+            if args.model in ('ensemble', 'both'):
+                results['ensemble'] = evaluate_ensemble(df, predictor)
+            if len(results) == 2:
+                print_header('MODEL COMPARISON')
+                print(f'\n  {"Metric":<20} {"RoBERTa ONNX":<14} {"Ensemble":<12}')
+                print('  ' + '-' * 48)
+                for key, label in (
+                    ('accuracy', 'Accuracy'), ('f1_macro', 'F1 (macro)'),
+                    ('f1_weighted', 'F1 (weighted)'),
+                ):
+                    print(f'  {label:<20} {results["roberta"][key]:<14.4f} '
+                          f'{results["ensemble"][key]:<12.4f}')
+    except RuntimeError as exc:
+        print(f'\n  ERROR: {exc}')
+        return 1
 
-    print("\n  Class distribution:")
-    for label, name in CATEGORY_NAMES.items():
-        count = len(df[df['label'] == label])
-        print(f"    {name}: {count}")
-
-    # Check if the ensemble model files exist
-    ensemble_available = (
-        os.path.exists(ENSEMBLE_MODEL_PATH) and
-        os.path.exists(VECTORIZER_PATH) and
-        os.path.exists(ENCODER_PATH)
-    )
-
-    roberta_available = os.path.exists(ROBERTA_MODEL_PATH)
-
-    if not roberta_available and not ensemble_available:
-        print(f"\n  ERROR: No trained models found!")
-        print(f"  Run 'python models/roberta_train.py' and/or 'python models/ensemble_train.py' first.")
-        return
-
-    # Orchestrator mode
-    if args.orchestrator:
-        if not roberta_available or not ensemble_available:
-            print(f"\n  ERROR: Orchestrator requires both models to be trained.")
-            print(f"  Run 'python models/roberta_train.py' and 'python models/ensemble_train.py' first.")
-            return
-        evaluate_orchestrator(df)
-        print("\n" + "=" * 70)
-        print("EVALUATION COMPLETE")
-        print("=" * 70)
-        return
-
-    results = {}
-    if args.model in ('roberta', 'both') and roberta_available:
-        results['roberta'] = evaluate_roberta(df)
-    elif args.model in ('roberta', 'both') and not roberta_available:
-        print(f"\n  [SKIP] RoBERTa model not found at {ROBERTA_MODEL_PATH}")
-
-    if args.model in ('ensemble', 'both') and ensemble_available:
-        results['ensemble'] = evaluate_ensemble(df)
-    elif args.model in ('ensemble', 'both') and not ensemble_available:
-        print(f"\n  [SKIP] Ensemble model files not found")
-
-    # Summary comparison
-    if 'roberta' in results and 'ensemble' in results:
-        print_header("MODEL COMPARISON")
-        print(f"\n  {'Metric':<20} {'RoBERTa':<12} {'Ensemble':<12}")
-        print(f"  {'-'*44}")
-        print(f"  {'Accuracy':<20} {results['roberta']['accuracy']:<12.4f} {results['ensemble']['accuracy']:<12.4f}")
-        print(f"  {'F1 (macro)':<20} {results['roberta']['f1_macro']:<12.4f} {results['ensemble']['f1_macro']:<12.4f}")
-        print(f"  {'F1 (weighted)':<20} {results['roberta']['f1_weighted']:<12.4f} {results['ensemble']['f1_weighted']:<12.4f}")
-
-    print("\n" + "=" * 70)
-    print("EVALUATION COMPLETE")
-    print("=" * 70)
+    print('\n' + '=' * 70)
+    print('EVALUATION COMPLETE')
+    print('=' * 70)
+    return 0
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    raise SystemExit(main())

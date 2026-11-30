@@ -21,7 +21,8 @@ depends_on = None
 
 
 def upgrade():
-    # Create learned_keywords table
+    if 'learned_keywords' in sa.inspect(op.get_bind()).get_table_names():
+        return
     op.create_table(
         'learned_keywords',
         sa.Column('id', sa.Integer(), nullable=False),

@@ -223,9 +223,8 @@ class ScanSession(db.Model):
             return None
 
     @staticmethod
-    def recall(user_email):
-        """The remembered scan, or None. Also drops a pointer whose scan has no
-        rows, so a cleared or re-scanned database cannot resurrect a dead id."""
+    def recall(user_email, allow_empty=False):
+        """Return the remembered scan, optionally including a completed empty one."""
         if not user_email:
             return None
         try:
@@ -235,6 +234,8 @@ class ScanSession(db.Model):
             return None
         if row is None or not row.scan_id:
             return None
+        if allow_empty:
+            return row
         try:
             exists = Email.query.filter_by(user_email=user_email,
                                            scan_id=row.scan_id).first()
@@ -393,11 +394,17 @@ class MailActionAudit(db.Model):
     target = db.Column(db.String(255), nullable=True)
     reason = db.Column(db.Text, nullable=True)
     consent_token = db.Column(db.String(64), nullable=True, index=True)
+    request_key = db.Column(db.String(128), nullable=True, unique=True, index=True)
     status = db.Column(db.String(20), default='pending')
     undo_state = db.Column(db.String(20), default='none')
     scheduled_for = db.Column(db.DateTime, nullable=True)
+    next_attempt_at = db.Column(db.DateTime, nullable=True)
+    claimed_at = db.Column(db.DateTime, nullable=True)
     executed_at = db.Column(db.DateTime, nullable=True)
+    canceled_at = db.Column(db.DateTime, nullable=True)
     undone_at = db.Column(db.DateTime, nullable=True)
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    last_error = db.Column(db.Text, nullable=True)
 
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow,
@@ -408,12 +415,17 @@ class MailActionAudit(db.Model):
             'id': self.id, 'user_email': self.user_email,
             'email_id': self.email_id, 'action': self.action,
             'target': self.target, 'reason': self.reason,
-            'consent_token': self.consent_token, 'status': self.status,
-            'undo_state': self.undo_state,
+            'consent_token': self.consent_token, 'request_key': self.request_key,
+            'status': self.status, 'undo_state': self.undo_state,
             'scheduled_for': self.scheduled_for.isoformat() if self.scheduled_for else None,
+            'next_attempt_at': self.next_attempt_at.isoformat() if self.next_attempt_at else None,
+            'claimed_at': self.claimed_at.isoformat() if self.claimed_at else None,
             'executed_at': self.executed_at.isoformat() if self.executed_at else None,
+            'canceled_at': self.canceled_at.isoformat() if self.canceled_at else None,
             'undone_at': self.undone_at.isoformat() if self.undone_at else None,
+            'attempts': self.attempts, 'last_error': self.last_error,
             'created_at': self.created_at.isoformat() if self.created_at else None,
+            'updated_at': self.updated_at.isoformat() if self.updated_at else None,
         }
 
 
@@ -428,8 +440,10 @@ class ActionUndo(db.Model):
     action = db.Column(db.String(32), nullable=True)
     email_id = db.Column(db.String(100), nullable=True)
     target = db.Column(db.String(255), nullable=True)
+    payload_json = db.Column(db.JSON, nullable=True)
     state = db.Column(db.String(20), default='active')
     expires_at = db.Column(db.DateTime, nullable=True)
+    used_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     def to_dict(self):
@@ -437,7 +451,8 @@ class ActionUndo(db.Model):
             'id': self.id, 'token': self.token, 'audit_id': self.audit_id,
             'user_email': self.user_email, 'action': self.action,
             'email_id': self.email_id, 'target': self.target,
-            'state': self.state,
+            'payload_json': self.payload_json, 'state': self.state,
             'expires_at': self.expires_at.isoformat() if self.expires_at else None,
+            'used_at': self.used_at.isoformat() if self.used_at else None,
             'created_at': self.created_at.isoformat() if self.created_at else None,
         }

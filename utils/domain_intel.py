@@ -20,6 +20,8 @@ DOMAIN_BOOST_CAP = 10
 YOUNG_DOMAIN_DAYS = 30
 RDAP_URL = 'https://rdap.org/domain/{domain}'
 RDAP_TIMEOUT = 4
+MX_TIMEOUT = 2
+MAX_RDAP_BYTES = 65536
 CACHE_TTL_SECONDS = 3600
 
 _UTC = timezone.utc
@@ -116,7 +118,9 @@ def check_mx(domain, resolver=None):
         return None
     if resolver is None:
         import dns.resolver
-        resolver = dns.resolver
+        resolver = dns.resolver.Resolver()
+        resolver.timeout = MX_TIMEOUT
+        resolver.lifetime = MX_TIMEOUT
     try:
         resolver.resolve(domain, 'MX')
         return True
@@ -132,7 +136,10 @@ def _rdap_fetch(domain):
                       headers={'Accept': 'application/rdap+json',
                                'User-Agent': 'spam-protection-local/1.0'})
     with urlopen(request, timeout=RDAP_TIMEOUT) as response:
-        return json.loads(response.read().decode('utf-8', 'replace'))
+        raw = response.read(MAX_RDAP_BYTES + 1)
+        if len(raw) > MAX_RDAP_BYTES:
+            raise ValueError('RDAP response exceeds size limit')
+        return json.loads(raw.decode('utf-8', 'replace'))
 
 
 def domain_age_days(domain, fetch=None, now=None):

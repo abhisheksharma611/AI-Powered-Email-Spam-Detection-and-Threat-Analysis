@@ -1,35 +1,52 @@
 import os
 import re
+import json
+import importlib.util
+import click
 import requests
 import logging
 import warnings
 import secrets
 import threading
+from collections import OrderedDict
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
+from babel import Locale
 from babel.dates import format_datetime as babel_format_datetime, format_date as babel_format_date, format_time as babel_format_time
 from functools import wraps
+from hmac import compare_digest
+from ipaddress import ip_address
+from email.utils import parseaddr
 from markupsafe import escape
-from urllib.parse import unquote
+from urllib.parse import urlsplit
 
 from flask import Flask, render_template, session, redirect, url_for, request, jsonify, flash, send_from_directory, make_response
 from flask_login import LoginManager, UserMixin, login_user, login_required, logout_user, current_user
+from flask_session import Session
 from flask_migrate import Migrate
+from sqlalchemy import text
 
 
 from config import config
 from utils.auth import init_oauth
 from utils.gmail_client import (GmailClient, prepare_for_model, GmailFetchError,
                                 last_fetch_status)
-from utils.ai_explanation import generate_ai_explanation
+from utils.ai_explanation import (generate_ai_explanation, generate_ai_summary,
+                                  OLLAMA_BASE_URL, OLLAMA_MODEL)
 from utils.domain_intel import analyze_domain, extract_sender_domain
-from utils.attachment_intel import analyze_attachments, classify_attachments
+from utils.attachment_intel import (analyze_attachments, classify_attachments,
+                                    attachment_model_boost, IMAGE_EXTENSIONS,
+                                    MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES,
+                                    MAX_TOTAL_ATTACHMENT_BYTES)
+from utils.risk import risk_band_for_score, risk_level_for_score
 from utils.mail_actions import (GmailActionClient, request_consent,
-                                execute_action, undo_action, list_audit)
+                                execute_action, undo_action, list_audit,
+                                cancel_scheduled_delete, run_due_deletes,
+                                CONFIRM_TEXT)
 from models.predictor import Predictor
 from models.email_model import (db, Email, SenderReputation, OAuthStore,
                                 ScanSession, DomainReputation, AttachmentScan,
-                                MailActionAudit, ActionUndo)
+                                MailActionAudit)
 from utils.helpers import (
     calculate_urgency, learn_keywords_from_email, apply_adaptive_keyword_boost,
     build_risk_breakdown, generate_explanation_summary, get_matched_learned_keywords,
@@ -57,7 +74,7 @@ MAX_INPUT_LENGTH = 5000
 #
 # Verified against the live inbox: 0 of 50 real emails fall at or below 10
 # letters, so this cannot affect the Start Analysis path even in principle. It
-# is deliberately NOT applied to /api/start_analysis or /bulk_analyze.
+# is deliberately NOT applied to /api/start_analysis.
 MIN_LETTERS_TO_JUDGE = 10
 # Below this, the verdict is still returned but the user is told how little text
 # the model actually had to work with. 40 letters sits above the corpus minimum
@@ -81,7 +98,6 @@ THIN_INPUT_WORDS = 34
 # raise an alarm. Measured: "Hello How are you?" scored risk 72 / High on four
 # words.
 THIN_INPUT_MAX_RISK = 60
-MAX_BATCH_SIZE = 100
 # Results paging. Always 50 per page.
 #
 # There was an adaptive rule here -- 50 up to 200 emails, 100 beyond -- which
@@ -96,8 +112,8 @@ DEFAULT_RATE_LIMIT_WINDOW = 60
 IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
 CATEGORIES_ALL = ['legitimate', 'promotion', 'phishing', 'malware', 'newsletter', 'spam']
 # The All / Threats / Safe group. `threat` deliberately excludes promotion and
-# newsletter: those are commercial, not malicious, and is_spam treats them as
-# threats (a ~76% false rate). Promotion and Newsletter have their own filter
+# newsletter: those are commercial, not malicious, and is_spam is false for both.
+# Promotion and Newsletter have their own filter
 # entries in the category dropdown. Kept as a tuple so the query below can use
 # it directly in an IN clause.
 THREAT_CATEGORIES = ('phishing', 'malware', 'spam')
@@ -112,10 +128,12 @@ CHART_LABELS_ALT = ['Spam', 'Not Spam', 'Promotion', 'Phishing', 'Malware', 'New
 CATEGORY_DISPLAY_NAMES = {
     'legitimate': 'Not Spam', 'spam': 'Spam', 'phishing': 'Phishing',
     'malware': 'Malware', 'promotion': 'Promotion', 'newsletter': 'Newsletter',
+    'unclassified': 'Unclassified',
 }
 CATEGORY_HEX = {
     'legitimate': '#22c55e', 'spam': '#ef4444', 'phishing': '#ff0800',
     'malware': '#6f42c1', 'promotion': '#f97316', 'newsletter': '#0ea5e9',
+    'unclassified': '#64748b',
 }
 # The same icons _cat_meta() returns (app.py:2286), hoisted to a module constant
 # so the Top 5 table can render a category marker without calling a function
@@ -124,12 +142,14 @@ CATEGORY_ICONS = {
     'legitimate': 'fa-check-circle', 'spam': 'fa-exclamation-triangle',
     'phishing': 'fa-skull-crossbones', 'malware': 'fa-virus',
     'promotion': 'fa-bullhorn', 'newsletter': 'fa-newspaper',
+    'unclassified': 'fa-circle-question',
 }
 
 # ── App Factory ────────────────────────────────────────────────────────────────
 app = Flask(__name__)
 _flask_env = os.environ.get('FLASK_ENV', 'development')
 app.config.from_object(config[_flask_env])
+Session(app)
 
 login_manager = LoginManager()
 login_manager.init_app(app)
@@ -144,94 +164,11 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(level
 logger = logging.getLogger(__name__)
 
 
-def ensure_model_columns(_db):
-    """Add any model-declared column that its table is missing. Returns the names.
-
-    db.create_all() only CREATES absent tables. It never ADDS an absent column to
-    a table that already exists, so a database file older than the model diverges
-    from it silently -- no error at startup, no warning, just a broken write path
-    later.
-
-    That is not hypothetical. Restoring a database backup taken before the
-    user_email column was added left sender_reputation and learned_keywords
-    without it, and every email save then died on
-    `no such column: sender_reputation.user_email`. A 93-email scan reported
-    "0 passed, 93 failed" while the results page quietly displayed 36 stale rows
-    from the restore, so the scan looked like it had worked.
-
-    Safe by construction: it reads the live schema, adds only columns the model
-    already declares and the table actually lacks, and never drops or rewrites
-    anything. Existing rows get NULL, which is why the added columns must be
-    nullable or backfilled -- user_email is non-nullable in the model, so it is
-    added nullable here and backfilled to the sole owner below.
-    """
-    from sqlalchemy import inspect as _sa_inspect, text as _sa_text
-
-    inspector = _sa_inspect(_db.engine)
-    existing_tables = set(inspector.get_table_names())
-    added = []
-
-    for table in _db.metadata.sorted_tables:
-        if table.name not in existing_tables:
-            continue                      # create_all just made it; it is complete
-        present = {c['name'] for c in inspector.get_columns(table.name)}
-        for col in table.columns:
-            if col.name in present:
-                continue
-            # compile() takes the dialect, not the engine.
-            ddl = ('ALTER TABLE %s ADD COLUMN %s %s'
-                   % (table.name, col.name,
-                      col.type.compile(dialect=_db.engine.dialect)))
-            _db.session.execute(_sa_text(ddl))
-            added.append('%s.%s' % (table.name, col.name))
-            logger.info("Schema self-heal: ADD COLUMN %s", ddl)
-
-    if added:
-        _db.session.commit()
-
-    # Backfill non-nullable-in-the-model columns that arrived empty. Reputation
-    # and learned keywords are per-account; when only one account exists, every
-    # pre-existing row belongs to it.
-    if 'sender_reputation.user_email' in added:
-        try:
-            owners = [r[0] for r in _db.session.execute(
-                _sa_text('SELECT DISTINCT user_email FROM emails')
-            ) if r[0]]
-        except Exception:
-            owners = []
-        if len(owners) == 1:
-            _db.session.execute(_sa_text(
-                'UPDATE sender_reputation SET user_email = :u '
-                'WHERE user_email IS NULL'), {'u': owners[0]})
-            _db.session.execute(_sa_text(
-                'UPDATE learned_keywords SET user_email = :u '
-                'WHERE user_email IS NULL'), {'u': owners[0]})
-            _db.session.commit()
-            logger.info("Schema self-heal: backfilled pre-existing rows to %s",
-                        owners[0])
-        elif len(owners) > 1:
-            logger.warning(
-                "Schema self-heal: %d accounts in emails but sender_reputation."
-                "user_email was empty; leaving those rows NULL. Re-scan to "
-                "rebuild them.", len(owners))
-
-    return added
-
 predictor = Predictor()
 if predictor.is_trained:
     logger.info("Predictor initialized successfully!")
 else:
     logger.warning("Predictor initialized but no models found. Train models first.")
-
-with app.app_context():
-    db.create_all()
-    _added = ensure_model_columns(db)
-    if _added:
-        logger.warning("Schema self-heal added %d missing column(s): %s",
-                       len(_added), ", ".join(_added))
-    else:
-        logger.info("Schema self-heal: model and database already agree.")
-    logger.info("Database tables created successfully!")
 
 
 # ── Utility Helpers ───────────────────────────────────────────────────────────
@@ -352,6 +289,46 @@ def get_user_email():
     return session.get('user_info', {}).get('email')
 
 
+def _trusted_proxy_peer():
+    peer = request.remote_addr or ''
+    return peer in app.config.get('TRUSTED_PROXY_IPS', ())
+
+
+def _client_ip():
+    if not _trusted_proxy_peer():
+        return request.remote_addr or 'unknown'
+    forwarded = request.headers.get('X-Forwarded-For', '')
+    for candidate in reversed(forwarded.split(',')):
+        try:
+            address = ip_address(candidate.strip())
+        except ValueError:
+            return request.remote_addr or 'unknown'
+        if str(address) not in app.config.get('TRUSTED_PROXY_IPS', ()):
+            return str(address)
+    return request.remote_addr or 'unknown'
+
+
+def _forwarded_request_origin():
+    if not _trusted_proxy_peer():
+        return request.scheme, request.host
+    scheme = request.scheme
+    forwarded_scheme = request.headers.get('X-Forwarded-Proto', '').split(',')[0].strip().lower()
+    if forwarded_scheme in ('http', 'https'):
+        scheme = forwarded_scheme
+    host = request.host
+    forwarded_host = request.headers.get('X-Forwarded-Host', '').split(',')[0].strip()
+    if forwarded_host:
+        try:
+            parsed = urlsplit('//' + forwarded_host)
+            parsed.port
+            if (parsed.hostname and not parsed.username and not parsed.password
+                    and not parsed.path and not parsed.query and not parsed.fragment):
+                host = forwarded_host
+        except ValueError:
+            pass
+    return scheme, host
+
+
 def parse_email_date(date_str):
     if not date_str:
         return None
@@ -392,6 +369,10 @@ def chart_data_from_counts(counts, labels=None):
     return [int(counts.get(label_to_key.get(l.lower(), l.lower()), 0)) for l in lbl]
 
 
+def _analytics_category_key(category):
+    return category if category in CATEGORIES_ALL else 'unclassified'
+
+
 def relative_time(dt):
     if dt is None:
         return "N/A"
@@ -418,18 +399,6 @@ def time_greeting():
     return "Good Night", "🌙"
 
 
-def risk_level_for_score(score):
-    # High starts at 70, matching calculate_urgency_level() in utils/helpers.py.
-    # The two scales were 61 (risk) and 70 (urgency), so one email could be
-    # reported as "Medium urgency" and "High risk" at the same time. Both now
-    # read High 70-100, Medium 41-69, Low 0-40.
-    if score >= 70:
-        return 'High'
-    if score >= 41:
-        return 'Medium'
-    return 'Low'
-
-
 def risk_badge_color(level):
     """Bootstrap variant for a risk level.
 
@@ -444,9 +413,36 @@ def risk_badge_color(level):
 
 # ── Template Filters ──────────────────────────────────────────────────────────
 
+def get_csrf_token():
+    token = session.get('_csrf_token')
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session['_csrf_token'] = token
+    return token
+
+
+app.jinja_env.globals['csrf_token'] = get_csrf_token
+
+
 @app.context_processor
 def inject_request():
-    return dict(request=request)
+    return dict(request=request, csrf_token=get_csrf_token)
+
+
+@app.before_request
+def validate_csrf():
+    if request.method not in ('POST', 'PUT', 'PATCH', 'DELETE'):
+        return None
+    if not current_user.is_authenticated:
+        return None
+    expected = session.get('_csrf_token') or ''
+    payload = request.get_json(silent=True)
+    payload_csrf = payload.get('csrf_token', '') if isinstance(payload, dict) else ''
+    provided = (request.headers.get('X-CSRF-Token') or
+                request.form.get('csrf_token') or payload_csrf or '')
+    if not expected or not provided or not compare_digest(str(expected), str(provided)):
+        return jsonify({'ok': False, 'reason': 'csrf_invalid'}), 400
+    return None
 
 
 @app.template_filter('utc_to_ist')
@@ -456,38 +452,22 @@ def utc_to_ist_filter(dt):
     return format_user_date(dt)
 
 
-# ── Timezone / Locale Sync ──────────────────────────────────────────────────
-
-@app.before_request
-def sync_timezone_from_cookie():
-    tz_cookie = request.cookies.get('tz')
-    if tz_cookie:
-        tz_val = unquote(tz_cookie)
-        try:
-            ZoneInfo(tz_val)
-            if session.get('timezone') != tz_val:
-                session['timezone'] = tz_val
-        except Exception:
-            pass
-    locale_cookie = request.cookies.get('locale')
-    if locale_cookie:
-        loc_val = unquote(locale_cookie).replace('-', '_')
-        if session.get('locale') != loc_val:
-            session['locale'] = loc_val
-
-
 # ── Security Headers ─────────────────────────────────────────────────────────
 
 @app.after_request
 def add_security_headers(response):
+    if request.path.startswith(('/actions/', '/email/')):
+        response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['X-Frame-Options'] = 'DENY'
     response.headers['Content-Security-Policy'] = (
         "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' "
         "https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; style-src 'self' "
         "'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
+        "style-src-elem 'self' 'unsafe-inline' https://cdn.jsdelivr.net "
+        "https://cdnjs.cloudflare.com; style-src-attr 'unsafe-inline'; "
         "img-src 'self' data: https:; font-src 'self' https://cdnjs.cloudflare.com; "
-        "connect-src 'self' https://cdnjs.cloudflare.com"
+        "connect-src 'self' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net"
     )
     response.headers['X-XSS-Protection'] = '1; mode=block'
     response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
@@ -496,30 +476,47 @@ def add_security_headers(response):
 
 # ── Rate Limiting ─────────────────────────────────────────────────────────────
 
-rate_limit_storage = {}
+rate_limit_storage = OrderedDict()
 rate_limit_lock = threading.Lock()
+rate_limit_last_cleanup = datetime.utcnow()
 
 
 def check_rate_limit(ip, endpoint, max_req=DEFAULT_RATE_LIMIT_REQUESTS, window=DEFAULT_RATE_LIMIT_WINDOW, cooldown=False):
+    global rate_limit_last_cleanup
     key = f"{ip}:{endpoint}"
     now = datetime.utcnow()
     with rate_limit_lock:
+        if now - rate_limit_last_cleanup >= timedelta(seconds=DEFAULT_RATE_LIMIT_WINDOW):
+            cutoff = now - timedelta(seconds=DEFAULT_RATE_LIMIT_WINDOW)
+            for stored_key, timestamps in list(rate_limit_storage.items()):
+                active = [stamp for stamp in timestamps if stamp > cutoff]
+                if active:
+                    rate_limit_storage[stored_key] = active
+                else:
+                    rate_limit_storage.pop(stored_key, None)
+            rate_limit_last_cleanup = now
+
         if key not in rate_limit_storage:
+            capacity = max(1, int(app.config.get('RATE_LIMIT_MAX_KEYS', 4096)))
+            while len(rate_limit_storage) >= capacity:
+                rate_limit_storage.popitem(last=False)
             rate_limit_storage[key] = []
+        rate_limit_storage.move_to_end(key)
         cutoff = now - timedelta(seconds=window)
-        rate_limit_storage[key] = [t for t in rate_limit_storage[key] if t > cutoff]
-        if len(rate_limit_storage[key]) >= max_req:
-            reset = (now + timedelta(seconds=window)) if cooldown else (min(rate_limit_storage[key]) + timedelta(seconds=window))
+        timestamps = [t for t in rate_limit_storage.get(key, []) if t > cutoff]
+        rate_limit_storage[key] = timestamps
+        if len(timestamps) >= max_req:
+            reset = (now + timedelta(seconds=window)) if cooldown else (min(timestamps) + timedelta(seconds=window))
             return False, 0, reset
-        rate_limit_storage[key].append(now)
-        return True, max_req - len(rate_limit_storage[key]), None
+        timestamps.append(now)
+        return True, max_req - len(timestamps), None
 
 
 def rate_limit(max_req=10, window=60, cooldown=False):
     def decorator(f):
         @wraps(f)
         def wrapped(*args, **kwargs):
-            ip = request.remote_addr or 'unknown'
+            ip = _client_ip()
             ep = request.endpoint or 'unknown'
             allowed, remaining, reset_time = check_rate_limit(ip, ep, max_req, window, cooldown)
             if not allowed:
@@ -716,12 +713,12 @@ def prune_deleted_emails(gmail_client, user_email, session=None):
 # ── Analysis Service (shared by sync + async) ─────────────────────────────────
 
 def _persist_signal_evidence(session, email_id, user_email, domain_signal,
-                             attachment_info):
+                             attachment_info, strict=False):
     """Stage advisory signal rows. The caller's commit writes them atomically."""
     try:
         domain = (domain_signal or {}).get('domain') or ''
         if domain:
-            row = DomainReputation.query.filter_by(
+            row = session.query(DomainReputation).filter_by(
                 user_email=user_email, domain=domain).first()
             if row is None:
                 row = DomainReputation(user_email=user_email, domain=domain)
@@ -740,7 +737,7 @@ def _persist_signal_evidence(session, email_id, user_email, domain_signal,
             filename = finding.get('filename')
             if not filename:
                 continue
-            row = AttachmentScan.query.filter_by(
+            row = session.query(AttachmentScan).filter_by(
                 user_email=user_email, email_id=email_id,
                 filename=filename).first()
             if row is None:
@@ -753,7 +750,8 @@ def _persist_signal_evidence(session, email_id, user_email, domain_signal,
             row.script = bool(finding.get('script'))
             row.lure = bool(finding.get('lure'))
             row.signal_boost = int(attachment_info.get('attachment_boost') or 0)
-            row.snippet = (attachment_info.get('snippet') or '')[:300]
+            row.snippet = (finding.get('snippet') or
+                           attachment_info.get('snippet') or '')[:300]
             classified = next(
                 (c for c in (attachment_info.get('classifications') or [])
                  if c.get('filename') == filename), {})
@@ -762,26 +760,202 @@ def _persist_signal_evidence(session, email_id, user_email, domain_signal,
             row.risk_score = classified.get('risk_score')
     except Exception as e:
         logger.warning('Could not stage signal evidence for %r: %s', email_id, e)
+        if strict:
+            raise
 
 
 def _load_attachment_data(gmail_client, emails):
-    """Fetch bytes for supported, bounded attachments.
-
-    shortcut: opt-in via SCAN_ATTACHMENTS; a full-body pipeline should replace
-    this per-file GET when scans grow past a few dozen messages.
-    """
+    """Fetch supported bytes within per-file and per-email budgets."""
     for email in emails:
-        loaded = []
-        for ref in (email.get('attachments') or [])[:5]:
-            filename = str(ref.get('filename') or '').lower()
-            if not filename.endswith(('.pdf', '.docx', '.txt')):
+        retained = []
+        total_bytes = 0
+        for ref in (email.get('attachments') or [])[:MAX_ATTACHMENTS]:
+            item = dict(ref)
+            filename = str(item.get('filename') or '').lower()
+            try:
+                declared_size = int(item.get('size') or 0)
+            except (TypeError, ValueError):
+                declared_size = 0
+            item['size'] = declared_size
+
+            extension = os.path.splitext(filename)[1]
+            if item.get('inline'):
+                data = item.get('data') or b''
+                if not data:
+                    item['load_status'] = 'failed'
+                elif len(data) > MAX_ATTACHMENT_BYTES:
+                    item['load_status'] = 'skipped_size'
+                    item.pop('data', None)
+                elif len(data) > MAX_TOTAL_ATTACHMENT_BYTES - total_bytes:
+                    item['load_status'] = 'skipped_total_limit'
+                    item.pop('data', None)
+                else:
+                    item['load_status'] = 'loaded'
+                    total_bytes += len(data)
+                retained.append(item)
                 continue
-            if int(ref.get('size') or 0) > 2_000_000:
-                continue
-            data = gmail_client.get_attachment(email['id'], ref['attachmentId'])
-            if data:
-                loaded.append({**ref, 'data': data})
-        email['attachments'] = loaded
+
+            if extension not in ('.pdf', '.docx', '.txt') and extension not in IMAGE_EXTENSIONS:
+                item['load_status'] = 'metadata_only'
+            elif declared_size > MAX_ATTACHMENT_BYTES:
+                item['load_status'] = 'skipped_size'
+            elif declared_size > MAX_TOTAL_ATTACHMENT_BYTES - total_bytes:
+                item['load_status'] = 'skipped_total_limit'
+            else:
+                try:
+                    data = gmail_client.get_attachment(
+                        email['id'], item['attachmentId'])
+                except TimeoutError:
+                    item['load_status'] = 'timeout'
+                    item['load_reason'] = 'timeout'
+                except Exception as exc:
+                    # One unreadable file must not erase analysis of the others.
+                    reason = str(exc)[:120] or type(exc).__name__
+                    logger.warning('Attachment fetch failed for %s/%s: %s',
+                                   email.get('id'), item.get('filename'), reason)
+                    item['load_status'] = 'failed'
+                    item['load_reason'] = reason
+                else:
+                    if not data:
+                        item['load_status'] = 'failed'
+                        item['load_reason'] = (
+                            getattr(gmail_client, 'last_attachment_error', None)
+                            or 'no_data')
+                    elif len(data) > MAX_ATTACHMENT_BYTES:
+                        item['load_status'] = 'skipped_size'
+                    elif len(data) > MAX_TOTAL_ATTACHMENT_BYTES - total_bytes:
+                        item['load_status'] = 'skipped_total_limit'
+                    else:
+                        item['data'] = data
+                        item['load_status'] = 'loaded'
+                        total_bytes += len(data)
+            retained.append(item)
+        email['attachments'] = retained
+
+
+def _finalize_attachment_info(info):
+    heuristic = int(info.get('heuristic_attachment_boost',
+                             info.get('attachment_boost') or 0) or 0)
+    model = attachment_model_boost(info)
+    info['heuristic_attachment_boost'] = heuristic
+    info['attachment_model_boost'] = model
+    info['attachment_boost'] = min(heuristic + model, 10)
+    return info
+
+
+def _inspect_email_attachments(full_email, gmail_client):
+    """Load and inspect one message's files without returning file bytes."""
+    _load_attachment_data(gmail_client, [full_email])
+    refs = full_email.get('attachments') or []
+    info = analyze_attachments(refs)
+    info['classifications'] = classify_attachments(
+        info['findings'], predictor=predictor)
+    return _finalize_attachment_info(info)
+
+
+def _public_attachment_refs(findings, classifications=None):
+    fields = ('filename', 'mime_type', 'size', 'extension', 'load_status',
+              'load_reason', 'status', 'executable', 'script', 'lure', 'reason',
+              'validated', 'image_format', 'image_width', 'image_height')
+    classified = {row.get('filename'): row for row in (classifications or [])}
+    rows = []
+    for finding in findings or []:
+        item = {key: finding.get(key) for key in fields if key in finding}
+        classification = classified.get(finding.get('filename')) or {}
+        for key in ('category', 'confidence', 'risk_score', 'risk_contribution'):
+            if key in classification:
+                item[key] = classification[key]
+        rows.append(item)
+    return rows
+
+
+def _refreshed_signal_breakdown(breakdown, key, evidence, risk_score,
+                                source='user_refresh', risk_after=None):
+    refreshed = dict(breakdown or {})
+    refreshed[key] = evidence
+    state = dict(refreshed.get('signal_refresh') or {})
+    checked_at = datetime.utcnow().isoformat() + 'Z'
+    state[key + '_checked_at'] = checked_at
+    state['source'] = source
+    if key == 'attachment_findings' and risk_after is not None:
+        state['risk_score_status'] = 'recomputed'
+        state['risk_score_before_refresh'] = risk_score
+        state['risk_score_after_refresh'] = risk_after
+    else:
+        state['risk_score_status'] = 'not_recomputed'
+        state['risk_score_at_refresh'] = risk_score
+    refreshed['signal_refresh'] = state
+    return refreshed
+
+
+def _attachment_evidence_fingerprint(info):
+    fields = ('status', 'scanned', 'attachment_boost', 'attachment_model_boost',
+              'urgency_score', 'findings', 'classifications')
+    return json.dumps({key: info.get(key) for key in fields},
+                      sort_keys=True, default=str)
+
+
+def _invalidate_attachment_explanation(record, info):
+    previous = (record.risk_breakdown or {}).get('attachment_findings')
+    if (record.ai_explanation and previous is not None
+            and _attachment_evidence_fingerprint(previous)
+            != _attachment_evidence_fingerprint(info)):
+        record.ai_explanation = None
+        record.ai_explanation_generated_at = None
+
+
+def _recompute_attachment_risk(record, info, subject, body, sender):
+    previous = dict(record.risk_breakdown or {})
+    before = int(record.risk_score or 0)
+    old_boosts = {key: int(previous.get(key) or 0) for key in (
+        'domain_boost', 'attachment_boost', 'keyword_boost', 'sender_boost',
+        'urgency_boost')}
+    base = previous.get('model_base_score', previous.get('base_score'))
+    if base is None:
+        base = max(0, before - sum(old_boosts.values()))
+    base = int(base)
+    attachment_boost = min(int(info.get('attachment_boost') or 0), 10)
+    urgency = calculate_urgency(
+        subject, '%s %s' % (body or '', info.get('text') or ''), sender)
+    urgency_boost = min(int(urgency['urgency_score']), 30)
+    combined = min(sum(old_boosts.values()) - old_boosts['attachment_boost']
+                   - old_boosts['urgency_boost'] + attachment_boost
+                   + urgency_boost, 20)
+    remaining = combined
+    domain_boost = min(old_boosts['domain_boost'], remaining)
+    remaining -= domain_boost
+    applied_attachment = min(attachment_boost, remaining)
+    remaining -= applied_attachment
+    keyword_boost = min(old_boosts['keyword_boost'], remaining)
+    remaining -= keyword_boost
+    sender_boost = min(old_boosts['sender_boost'], remaining)
+    remaining -= sender_boost
+    applied_urgency = remaining
+    risk_score = min(base + combined, 100)
+    flags = list(previous.get('flags') or [])
+    if 'thin_input_risk_capped' in flags:
+        risk_score = min(risk_score, THIN_INPUT_MAX_RISK)
+    if applied_attachment and 'attachment_signal' not in flags:
+        flags.append('attachment_signal')
+    if urgency['urgency_level'] == 'High' and 'urgency_detected' not in flags:
+        flags.append('urgency_detected')
+    refreshed = dict(previous)
+    refreshed.update({
+        'base_score': base,
+        'domain_boost': domain_boost,
+        'attachment_boost': applied_attachment,
+        'keyword_boost': keyword_boost,
+        'sender_boost': sender_boost,
+        'urgency_boost': applied_urgency,
+        'final_score': risk_score,
+        'flags': flags,
+        'attachment_findings': info,
+    })
+    record.risk_score = risk_score
+    record.risk_level = risk_level_for_score(risk_score)
+    record.urgency_score = urgency['urgency_score']
+    record.urgency_level = urgency['urgency_level']
+    return refreshed
 
 
 def _prepare_email_data(emails):
@@ -826,13 +1000,15 @@ def _prepare_email_data(emails):
         attachment_findings = (analyze_attachments(attachment_refs)
                                if attachment_refs else
                                {'count': 0, 'scanned': 0, 'findings': [],
-                                'snippet': '', 'prepared_text': '',
-                                'attachment_boost': 0, 'status': 'empty',
+                                'snippet': '', 'text': '', 'prepared_text': '',
+                                'attachment_boost': 0, 'attachment_model_boost': 0,
+                                'urgency_score': 0, 'status': 'empty',
                                 'reasons': []})
         # Each readable file is classified through the same predictor as the
         # body. Images have no extracted text, so they stay unclassified.
         attachment_findings['classifications'] = classify_attachments(
             attachment_findings['findings'], predictor=predictor)
+        _finalize_attachment_info(attachment_findings)
         metadata.append({
             'index': i,
             'id': em.get('id', f'email_{i}'),
@@ -857,11 +1033,13 @@ def _prepare_email_data(emails):
 def _process_single_email(metadata, prediction, user_email, db_session=None,
                           scan_id=None):
     sess = db_session or db.session
+    savepoint = sess.begin_nested()
     # Local signal evidence is advisory: it is stored, shown and capped, but
     # never decides a category on its own.
     domain_signal = metadata.get('domain_signal') or analyze_domain(
         metadata.get('sender'), metadata.get('headers') or [])
-    attachment_info = metadata.get('attachment_findings') or {}
+    attachment_info = _finalize_attachment_info(
+        metadata.get('attachment_findings') or {})
     _persist_signal_evidence(sess, metadata['id'], user_email,
                              domain_signal, attachment_info)
     cat = prediction['category']
@@ -886,7 +1064,11 @@ def _process_single_email(metadata, prediction, user_email, db_session=None,
     model_word_count = len(model_text.split())
     thin_input = model_word_count < THIN_INPUT_WORDS
 
-    urgency = calculate_urgency(metadata['subject'], metadata.get('body', metadata['snippet']), metadata['sender'])
+    urgency = calculate_urgency(
+        metadata['subject'],
+        '%s %s' % (metadata.get('body', metadata['snippet']),
+                   attachment_info.get('text') or ''),
+        metadata['sender'])
 
     try:
         record = Email.get_or_create(sess, metadata['id'], user_email)
@@ -896,6 +1078,7 @@ def _process_single_email(metadata, prediction, user_email, db_session=None,
         if record.ai_explanation and record.category and record.category != cat:
             record.ai_explanation = None
             record.ai_explanation_generated_at = None
+        _invalidate_attachment_explanation(record, attachment_info)
         record.subject = str(metadata['subject'])[:500]
         record.sender = str(metadata['sender'])[:255]
         # The body was never written. Every stored row had an empty `body` column
@@ -1018,14 +1201,21 @@ def _process_single_email(metadata, prediction, user_email, db_session=None,
             # below, which would otherwise overwrite anything set here.
             flags.append('thin_input_risk_capped')
 
+        breakdown_base = record.risk_score if thin_input_capped else base_score
         record.risk_breakdown = build_risk_breakdown(
-            base_score, ml_score, breakdown_urg, breakdown_kw, breakdown_snd,
+            breakdown_base, ml_score, breakdown_urg, breakdown_kw, breakdown_snd,
             matched_kw, flags,
             domain_boost=breakdown_domain,
             attachment_boost=breakdown_attachment,
             domain_evidence=domain_signal,
             attachment_findings=attachment_info,
         )
+        record.risk_breakdown['model_base_score'] = base_score
+        record.risk_breakdown['model_source'] = prediction.get('model_source')
+        record.risk_breakdown['model_degraded'] = prediction.get('degraded', False)
+        record.risk_breakdown['guard_applied'] = bool(prediction.get('guard_applied'))
+        if prediction.get('guard_applied'):
+            record.risk_breakdown['guard_evidence'] = prediction['guard_applied']
         record.explanation_summary = generate_explanation_summary(
             record.risk_breakdown, cat, urgency['urgency_level'],
             metadata['subject'], metadata.get('body', metadata['snippet']), confidence
@@ -1055,6 +1245,7 @@ def _process_single_email(metadata, prediction, user_email, db_session=None,
                 f"Skipped keyword learning: {model_word_count} words is below "
                 f"THIN_INPUT_WORDS={THIN_INPUT_WORDS}")
 
+        savepoint.commit()
         return {
             'id': metadata['id'], 'subject': metadata['subject'], 'sender': metadata['sender'],
             'date': metadata['date'], 'snippet': metadata['snippet'], 'category': cat,
@@ -1070,16 +1261,21 @@ def _process_single_email(metadata, prediction, user_email, db_session=None,
             f"DB error processing email #{metadata.get('index', '?') + 1} "
             f"subject={metadata.get('subject')!r} sender={metadata.get('sender')!r}: {e}"
         )
-        sess.rollback()
+        if savepoint.is_active:
+            savepoint.rollback()
         return None
 
 
 def _ensure_refresh_token(token, user_email):
-    if not token.get('refresh_token'):
+    prepared = dict(token or {})
+    if not prepared.get('refresh_token'):
         store = OAuthStore.query.get(user_email)
         if store and store.refresh_token:
-            token['refresh_token'] = store.refresh_token
-    return token
+            prepared['refresh_token'] = store.refresh_token
+    prepared['client_id'] = app.config['GOOGLE_CLIENT_ID']
+    prepared['client_secret'] = app.config['GOOGLE_CLIENT_SECRET']
+    prepared['token_uri'] = 'https://oauth2.googleapis.com/token'
+    return prepared
 
 
 # ── Scan scope (date period + how many) ───────────────────────────────────────
@@ -1182,6 +1378,26 @@ def describe_empty_scan(period, from_date=None, to_date=None):
             'period can come back empty. Try a wider period.' % window)
 
 
+def _predict_batch_for_metadata(texts, metadata):
+    """Predict one batch without dropping per-email signal evidence on fallback."""
+    domain_boosts = [(item.get('domain_signal') or {}).get('domain_boost', 0)
+                     for item in metadata]
+    attachment_boosts = [(item.get('attachment_findings') or {}).get(
+        'attachment_boost', 0) for item in metadata]
+    try:
+        return predictor.predict_batch(
+            texts, domain_boosts=domain_boosts,
+            attachment_boosts=attachment_boosts)
+    except Exception as exc:
+        logger.warning('Batch prediction failed; retrying one email at a time: %s', exc)
+        return [
+            predictor.predict_single(
+                text, domain_boost=domain_boosts[index],
+                attachment_boost=attachment_boosts[index])
+            for index, text in enumerate(texts)
+        ]
+
+
 def run_analysis(user_email, oauth_token, progress_callback=None,
                  period='30d', from_date=None, to_date=None, max_count=50,
                  scan_id=None):
@@ -1193,9 +1409,9 @@ def run_analysis(user_email, oauth_token, progress_callback=None,
     emails = gmail_client.get_recent_emails(
         max_results=max_count, query=build_scan_query(period, from_date, to_date))
 
-    # Attachment bytes are opt-in: the list scan only returns references, and a
-    # per-file GET for every message would slow and rate-limit normal scans.
-    if os.environ.get('SCAN_ATTACHMENTS', '').strip().lower() in ('1', 'true', 'yes'):
+    # Supported bytes stay bounded; deployments can opt out when Gmail quota
+    # requires a metadata-only scan.
+    if os.environ.get('SCAN_ATTACHMENTS', '1').strip().lower() not in ('0', 'false', 'no'):
         _load_attachment_data(gmail_client, emails)
 
     if not emails:
@@ -1227,16 +1443,7 @@ def run_analysis(user_email, oauth_token, progress_callback=None,
         batch_texts = texts[batch_start:batch_start + BATCH]
         batch_meta = metadata[batch_start:batch_start + BATCH]
 
-        try:
-            batch_preds = predictor.predict_batch(
-                batch_texts,
-                domain_boosts=[(m.get('domain_signal') or {}).get('domain_boost', 0)
-                               for m in batch_meta],
-                attachment_boosts=[(m.get('attachment_findings') or {}).get(
-                    'attachment_boost', 0) for m in batch_meta],
-            )
-        except Exception:
-            batch_preds = [predictor.predict_single(t) for t in batch_texts]
+        batch_preds = _predict_batch_for_metadata(batch_texts, batch_meta)
 
         for j, meta in enumerate(batch_meta):
             pred = batch_preds[j]
@@ -1255,41 +1462,39 @@ def run_analysis(user_email, oauth_token, progress_callback=None,
             else:
                 failed += 1
                 logger.error(f"[ANALYSIS] {n} out of {total} — FAIL — {pred.get('category', 'unknown')}")
-                urg = calculate_urgency(meta['subject'], meta.get('body', meta['snippet']), meta['sender'])
                 results.append({
                     'id': meta['id'], 'subject': meta['subject'], 'sender': meta['sender'],
                     'date': meta['date'], 'snippet': meta['snippet'],
-                    'category': 'legitimate', 'category_info': predictor.get_category_info('legitimate'),
-                    'is_spam': False, 'risk_score': 5, 'risk_level': 'Low',
-                    'confidence': 50, 'urgency_score': urg['urgency_score'],
-                    'urgency_level': urg['urgency_level'], 'spam_probability': 10,
+                    'error': 'This email could not be saved. No classification was stored.',
                 })
-                cat_counts['legitimate'] += 1
-
-    try:
-        db.session.commit()
-    except Exception as e:
-        logger.error(f"Commit failed: {e}")
-        db.session.rollback()
 
     if progress_callback:
-        # The message must not claim success it did not have. `results` contains
-        # a fallback dict for every email whose database write failed, so
-        # len(results) equals the input count even when nothing was stored --
-        # which is how a scan that silently saved nothing still reported
-        # "Processed 50 emails".
-        if failed:
-            progress_callback(
-                100,
-                'Analysis finished with problems: %d of %d could not be saved '
-                '(%d stored). See the server log for the database error.'
-                % (failed, total, passed))
+        progress_callback(95, 'Saving scan results...')
+    try:
+        db.session.commit()
+    except Exception as exc:
+        logger.error("Commit failed: %s", exc)
+        db.session.rollback()
+        message = 'The analysis could not be saved. No scan results were stored.'
+        if progress_callback:
+            progress_callback(100, message)
+        return [], message
+
+    error = None
+    if failed:
+        error = ('%d of %d emails could not be saved; %d were stored. '
+                 'See the server log for the database error.'
+                 % (failed, total, passed))
+
+    if progress_callback:
+        if error:
+            progress_callback(100, 'Analysis finished with problems: ' + error)
         else:
             progress_callback(100, f'Analysis complete! Processed {len(results)} emails.')
 
     logger.info(f"[ANALYSIS] Complete — {passed} passed, {failed} failed, {total} total")
 
-    return results, None
+    return results, error
 
 
 # ── Async Task Tracking ───────────────────────────────────────────────────────
@@ -1298,12 +1503,55 @@ analysis_tasks = {}
 analysis_tasks_lock = threading.Lock()
 
 
+def _prune_analysis_tasks_locked(now=None):
+    now = now or datetime.utcnow().timestamp()
+    retention = max(60, int(app.config.get('ANALYSIS_TASK_RETENTION_SECONDS', 3600)))
+    for task_id, task in list(analysis_tasks.items()):
+        if task.get('complete') and now - float(task.get('timestamp') or 0) >= retention:
+            analysis_tasks.pop(task_id, None)
+
+
+def _prune_analysis_tasks():
+    with analysis_tasks_lock:
+        _prune_analysis_tasks_locked()
+
+
+def _reserve_analysis_task_slot_locked():
+    _prune_analysis_tasks_locked()
+    capacity = max(1, int(app.config.get('MAX_ANALYSIS_TASKS', 1000)))
+    while len(analysis_tasks) >= capacity:
+        terminal = [task_id for task_id, task in analysis_tasks.items()
+                    if task.get('complete')]
+        if not terminal:
+            return False
+        oldest = min(terminal, key=lambda task_id: analysis_tasks[task_id].get(
+            'finished_at') or analysis_tasks[task_id].get('timestamp') or 0)
+        analysis_tasks.pop(oldest, None)
+    return True
+
+
+def _analysis_task_capacity_available():
+    with analysis_tasks_lock:
+        return _reserve_analysis_task_slot_locked()
+
+
+def _store_analysis_task(task_id, task):
+    with analysis_tasks_lock:
+        if not _reserve_analysis_task_slot_locked():
+            return False
+        analysis_tasks[task_id] = task
+        return True
+
+
 def _update_task(task_id, progress, status, complete=False, error=None):
     with analysis_tasks_lock:
         if task_id in analysis_tasks:
             analysis_tasks[task_id].update({'progress': progress, 'status': status, 'complete': complete})
+            if complete:
+                analysis_tasks[task_id]['finished_at'] = datetime.utcnow().timestamp()
             if error:
                 analysis_tasks[task_id]['error'] = error
+        _prune_analysis_tasks_locked()
 
 
 def _run_analysis_bg(task_id, oauth_token, user_email, flask_app,
@@ -1322,112 +1570,31 @@ def _run_analysis_bg(task_id, oauth_token, user_email, flask_app,
         _update_task(task_id, pct, msg)
 
     try:
-        _update_task(task_id, 5, 'Connecting to Gmail...')
-        try:
-            with flask_app.app_context():
-                oauth_token = _ensure_refresh_token(oauth_token, user_email)
-            gmail_client = GmailClient(oauth_token)
-        except Exception as e:
-            _update_task(task_id, 0, 'Failed to connect to Gmail', complete=True, error=str(e))
-            return
-
-        _update_task(task_id, 10, 'Fetching emails from inbox...')
-        try:
-            emails = gmail_client.get_recent_emails(
-                max_results=max_count, query=build_scan_query(period, from_date, to_date))
-        except GmailFetchError as e:
-            err = str(e).lower()
-            if 'network' in err or 'connection' in err or 'timeout' in err:
-                msg = 'Network error - could not reach Gmail. Check your connection.'
-            elif 'auth' in err or 'credential' in err or 'token' in err or 'permission' in err:
-                msg = 'Gmail rejected the request - your login has expired. Please log out and log in again.'
-            else:
-                msg = f'Could not fetch emails from Gmail: {e}'
-            _update_task(task_id, 0, msg, complete=True, error=msg)
-            return
-
-        if not emails:
-            # A query that matched nothing is NOT an empty inbox, and saying so
-            # sends the user hunting for a problem they do not have. Name the
-            # window that came back empty.
-            msg = describe_empty_scan(period, from_date, to_date)
-            _update_task(task_id, 0, 'No emails found', complete=True, error=msg)
-            return
-
-        # Same placement as the sync path: after the empty check, so a failed
-        # fetch can never be read as "the user deleted everything".
+        progress(5, 'Connecting to Gmail...')
+        progress(10, 'Fetching emails from inbox...')
         with flask_app.app_context():
-            prune_deleted_emails(gmail_client, user_email)
-
-        _update_task(task_id, 15, f'Fetched {len(emails)} emails. Starting AI analysis...')
-
-        texts, metadata_list = _prepare_email_data(emails)
-        results = []
-        cat_counts = empty_category_counts()
-        total = len(texts)
-        passed = 0
-        failed = 0
-        logger.info(f"[ANALYSIS] Analyzing {total} emails for {user_email}")
-        BATCH = 32   # matches the sync path; see the note there
-
-        with flask_app.app_context():
-            for bs in range(0, len(texts), BATCH):
-                if check_cancelled():
-                    _update_task(task_id, 0, 'Cancelled by user', complete=True)
-                    return
-
-                bt = texts[bs:bs + BATCH]
-                bm = metadata_list[bs:bs + BATCH]
-                try:
-                    bp = predictor.predict_batch(bt)
-                except Exception:
-                    bp = [predictor.predict_single(t) for t in bt]
-
-                for j, meta in enumerate(bm):
-                    i = meta['index']
-                    if check_cancelled():
-                        _update_task(task_id, 0, 'Cancelled by user', complete=True)
-                        return
-                    pct = 15 + int((i / len(texts)) * 75)
-                    _update_task(task_id, pct, f'Analyzing email {i+1}/{len(texts)}: {meta["subject"][:40]}...')
-
-                    result = _process_single_email(meta, bp[j], user_email, db.session, scan_id=scan_id)
-                    n = i + 1
-                    if result:
-                        results.append(result)
-                        cat_counts[result['category']] += 1
-                        passed += 1
-                        logger.info(f"[ANALYSIS] {n} out of {total} — PASS — {result['category']}")
-                    else:
-                        failed += 1
-                        logger.error(f"[ANALYSIS] {n} out of {total} — FAIL — {bp[j].get('category', 'unknown')}")
-                        cat_counts['legitimate'] += 1
-
-            if check_cancelled():
-                _update_task(task_id, 0, 'Cancelled by user', complete=True)
-                return
-
-            try:
-                db.session.commit()
-            except Exception as e:
-                logger.error(f"BG commit failed: {e}")
-                db.session.rollback()
-
-        if failed:
-            _update_task(task_id, 100,
-                         'Analysis finished with problems: %d of %d could not be '
-                         'saved (%d stored). Check the server log.'
-                         % (failed, total, passed),
-                         complete=True)
+            results, error = run_analysis(
+                user_email, oauth_token, progress_callback=progress,
+                period=period, from_date=from_date, to_date=to_date,
+                max_count=max_count, scan_id=scan_id)
+        if error:
+            status = 'No emails found' if results is None else 'Analysis finished with problems'
+            _update_task(task_id, 0, status, complete=True, error=error)
         else:
-            _update_task(task_id, 100, f'Analysis complete! Processed {len(emails)} emails.', complete=True)
-        logger.info(f"[ANALYSIS] Complete — {passed} passed, {failed} failed, {total} total")
-
+            _update_task(task_id, 100, 'Analysis complete!', complete=True)
+    except GmailFetchError as exc:
+        message = str(exc)
+        lowered = message.lower()
+        if 'network' in lowered or 'connection' in lowered or 'timeout' in lowered:
+            message = 'Network error - could not reach Gmail. Check your connection.'
+        elif 'auth' in lowered or 'credential' in lowered or 'token' in lowered or 'permission' in lowered:
+            message = 'Gmail rejected the request - your login has expired. Please log out and log in again.'
+        _update_task(task_id, 0, 'Could not fetch emails', complete=True, error=message)
     except _Cancelled:
         _update_task(task_id, 0, 'Cancelled by user', complete=True)
-    except Exception as e:
-        logger.error(f"BG task {task_id} failed: {e}")
-        _update_task(task_id, 0, 'Analysis failed', complete=True, error=str(e))
+    except Exception as exc:
+        logger.error("BG task %s failed: %s", task_id, exc)
+        _update_task(task_id, 0, 'Analysis failed', complete=True, error=str(exc))
 
 
 # ── User Model ─────────────────────────────────────────────────────────────────
@@ -1478,9 +1645,13 @@ def oauth_login(provider):
         nonce = secrets.token_urlsafe(32)
         session['oauth_nonce'] = nonce
         client = oauth.create_client('google')
-        scheme = 'https' if request.is_secure or request.headers.get('X-Forwarded-Proto') == 'https' else 'http'
-        host = request.headers.get('X-Forwarded-Host') or request.host
-        return client.authorize_redirect(f"{scheme}://{host}/callback/{provider}", nonce=nonce, access_type='offline')
+        scheme, host = _forwarded_request_origin()
+        authorize_params = {'access_type': 'offline'}
+        if request.args.get('prompt') == 'consent':
+            authorize_params['prompt'] = 'consent'
+        return client.authorize_redirect(
+            f"{scheme}://{host}/callback/{provider}", nonce=nonce,
+            **authorize_params)
     except Exception as e:
         logger.error(f"OAuth error: {e}")
         flash('Unable to connect to Google. Please try again.', 'error')
@@ -1495,10 +1666,6 @@ def oauth_callback(provider):
     try:
         client = oauth.create_client('google')
         token = client.authorize_access_token()
-        cfg_app = config[_flask_env]
-        token['client_id'] = cfg_app.GOOGLE_CLIENT_ID
-        token['client_secret'] = cfg_app.GOOGLE_CLIENT_SECRET
-        token['token_uri'] = 'https://oauth2.googleapis.com/token'
         resp = client.get('https://www.googleapis.com/oauth2/v2/userinfo', token=token)
         resp.raise_for_status()
         user_info = resp.json()
@@ -1513,7 +1680,12 @@ def oauth_callback(provider):
                     db.session.add(OAuthStore(user_email=email_addr, refresh_token=rt))
                 db.session.commit()
             session['user_info'] = user_info
-            session['oauth_token'] = token
+            session['oauth_token'] = {
+                key: token[key] for key in (
+                    'access_token', 'refresh_token', 'token_type', 'scope',
+                    'expires_at') if key in token
+            }
+            session.permanent = True
             login_user(User(user_info), remember=True)
             flash(f'Welcome, {user_info.get("name", "User")}!', 'success')
             return redirect(url_for('dashboard'))
@@ -1524,7 +1696,7 @@ def oauth_callback(provider):
     return redirect(url_for('login'))
 
 
-@app.route('/logout')
+@app.route('/logout', methods=['POST'])
 @login_required
 def logout():
     name = current_user.name if current_user else 'User'
@@ -1549,12 +1721,13 @@ def logout():
 # ── Dashboard ─────────────────────────────────────────────────────────────────
 
 def _ollama_status():
-    """Check the local Ollama HTTP endpoint. No start, no model download."""
+    """Check that Ollama is serving the configured model; never start it."""
     try:
-        response = requests.get(
-            os.environ.get('OLLAMA_BASE_URL', 'http://localhost:11434').rstrip('/')
-            + '/api/tags', timeout=2)
-        return 'ready' if response.status_code == 200 else 'offline'
+        response = requests.get(OLLAMA_BASE_URL + '/api/tags', timeout=2)
+        if response.status_code != 200:
+            return 'offline'
+        models = {row.get('name') for row in response.json().get('models', [])}
+        return 'ready' if OLLAMA_MODEL in models else 'model_missing'
     except Exception:
         return 'offline'
 
@@ -1584,8 +1757,7 @@ def dashboard():
         current_date = now.strftime('%A, %B %d, %Y')
     return render_template('dashboard.html', user=current_user, greeting=greeting,
                            greeting_emoji=emoji,
-                           current_time=current_time, current_date=current_date,
-                           service_status=_build_service_status())
+                           current_time=current_time, current_date=current_date)
 
 
 # ── Analytics ─────────────────────────────────────────────────────────────────
@@ -1635,8 +1807,8 @@ def _build_analytics_payload(user_email, window):
 
     cat_counts = empty_category_counts()
     for e in recent:
-        if e.category in cat_counts:
-            cat_counts[e.category] += 1
+        key = _analytics_category_key(e.category)
+        cat_counts[key] = cat_counts.get(key, 0) + 1
 
     # Divide by ALL rows, not just the ones carrying a score. This filtered
     # out rows with a NULL/0 urgency_score, so on the current scan it
@@ -1646,12 +1818,8 @@ def _build_analytics_payload(user_email, window):
     # score, which is not what the card claims.
     avg_urgency = (round(sum(e.urgency_score or 0 for e in recent) / len(recent), 1)
                    if recent else 0)
-    # Read the STORED urgency_level rather than re-deciding "High" with a
-    # second cutoff. This used >= 70 while the stored level came from
-    # calculate_urgency_level(), which called High at 61 -- so an email
-    # scoring 61-69 was labelled High on the results page and dropped here.
-    # The level is already computed and stored, so read it. Both scales are
-    # now High >= 70 / Medium 41-69 / Low 0-40.
+    # Read the stored level, which uses the shared High >= 70 / Medium 41-69 /
+    # Low 0-40 thresholds.
     high_urgency = sum(1 for e in recent if e.urgency_level == 'High')
 
     # Top 5 over the windowed set. It used to apply its own 7-day filter
@@ -1661,17 +1829,18 @@ def _build_analytics_payload(user_email, window):
                   key=lambda e: e.urgency_score, reverse=True)[:5]
     top5_data = [{
         'id': e.id, 'subject': e.subject, 'sender': e.sender,
-        'date': format_user_date(e.date), 'category': e.category,
+        'date': format_user_date(e.date),
+        'category': _analytics_category_key(e.category),
         'urgency_score': e.urgency_score or 0, 'urgency_level': e.urgency_level,
         'date_utc': (e.date.isoformat() + 'Z') if e.date else '',
         # Display label + colour so the template and the client never re-derive
         # the 'legitimate' -> 'Not Spam' mapping and risk disagreeing.
-        'category_label': CATEGORY_DISPLAY_NAMES.get(e.category, e.category),
-        'category_color': CATEGORY_HEX.get(e.category, '#888888'),
+        'category_label': CATEGORY_DISPLAY_NAMES[_analytics_category_key(e.category)],
+        'category_color': CATEGORY_HEX[_analytics_category_key(e.category)],
         # Icon too, from the same _cat_meta() map the results page uses, so the
         # category marker in this table is the same glyph the rest of the app
         # shows rather than a third hand-maintained mapping.
-        'category_icon': CATEGORY_ICONS.get(e.category, 'fa-circle'),
+        'category_icon': CATEGORY_ICONS[_analytics_category_key(e.category)],
     } for e in top5]
 
     # Per-band counts, used ONLY to dim the empty bands in the risk-chart legend
@@ -1688,7 +1857,7 @@ def _build_analytics_payload(user_email, window):
     # Counted over DAYS, not emails -- see the block below risk_trend_values,
     # which is where the real computation now lives. Keeping it there is the
     # whole fix: the key then counts exactly what the line draws.
-    # Bands match risk_level_for_score() at app.py:405.
+    # Bands use the shared risk-level thresholds.
 
     # The trend chart buckets follow the window. It was hardcoded to 7 days,
     # so a 30-day selection would have drawn a 7-day chart under a 30-day
@@ -1730,9 +1899,9 @@ def _build_analytics_payload(user_email, window):
     # changes. Days with no mail plot as 0 and are therefore counted as Low,
     # which is what the chart already shows -- no separate empty-day rule.
     risk_band_counts = {
-        'low': sum(1 for v in risk_trend_values if 0 <= v <= 40),
-        'medium': sum(1 for v in risk_trend_values if 41 <= v <= 69),
-        'high': sum(1 for v in risk_trend_values if 70 <= v <= 100),
+        level.lower(): sum(1 for v in risk_trend_values
+                           if risk_level_for_score(v) == level)
+        for level in ('Low', 'Medium', 'High')
     }
 
     # Volume over time, split by category -- the "how much mail, of what kind"
@@ -1759,7 +1928,8 @@ def _build_analytics_payload(user_email, window):
         if e.date:
             dk = format_user_tz(e.date, '%Y-%m-%d')
             if dk in _vol:
-                _vol[dk][e.category] = _vol[dk].get(e.category, 0) + 1
+                key = _analytics_category_key(e.category)
+                _vol[dk][key] = _vol[dk].get(key, 0) + 1
     _vol_totals = {c: 0 for c in cat_counts}
     for d in dates:
         for c, n in _vol[d].items():
@@ -1820,23 +1990,32 @@ def _build_analytics_payload(user_email, window):
                'has' if gap_days == 1 else 'have',
                win['label'].lower()))
 
+    category_order = CATEGORIES_ALL + (['unclassified'] if cat_counts.get('unclassified') else [])
+    chart_labels = CHART_LABELS_ALT + (['Unclassified'] if cat_counts.get('unclassified') else [])
+
     payload = {
         'total_count': len(recent), 'avg_urgency': avg_urgency,
         'high_urgency_count': high_urgency,
         'category_counts': sort_category_counts(cat_counts),
         # Canonical tie-break order, so the client can reproduce this sort
         # exactly instead of relying on JSON key order.
-        'category_order': CATEGORIES_ALL,
+        'category_order': category_order,
         'top_5_high_urgency': top5_data,
         'top_urgency_window_label': win['label'],
-        'chart_labels': CHART_LABELS_ALT,
-        'chart_data': chart_data_from_counts(cat_counts, CHART_LABELS_ALT),
+        'chart_labels': chart_labels,
+        'chart_data': chart_data_from_counts(cat_counts, chart_labels),
         'risk_percentage': round(risk_pct, 1), 'risk_level': rlevel,
         # Threat count, matching what the Threat Console reports, so "how many
         # threats" has one answer in the app. The percentage above is the single
         # risk figure -- the Threat Console's old second percentage is gone.
         'threats_found': (cat_counts['phishing'] + cat_counts['malware']
                           + cat_counts['spam']),
+        'threat_counts': {category: cat_counts[category]
+                          for category in THREAT_CATEGORIES},
+        'guard_escalations': sum(
+            1 for e in recent
+            if isinstance(e.risk_breakdown, dict)
+            and e.risk_breakdown.get('guard_applied')),
         # "Safe" counts Not Spam ONLY. It previously added Newsletter, which made the
         # card claim 17 safe when only 9 were genuinely Not Spam -- a newsletter
         # is bulk mail someone subscribed to, not personal mail that arrived
@@ -1881,7 +2060,10 @@ def _empty_analytics_payload(window):
         'chart_labels': CHART_LABELS_ALT,
         'chart_data': chart_data_from_counts(cats, CHART_LABELS_ALT),
         'risk_percentage': 0.0, 'risk_level': 'Low',
-        'threats_found': 0, 'safe_count': 0, 'safe_pct': 0.0,
+        'threats_found': 0,
+        'threat_counts': {category: 0 for category in THREAT_CATEGORIES},
+        'guard_escalations': 0,
+        'safe_count': 0, 'safe_pct': 0.0,
         'risk_trend_dates': [], 'risk_trend_values': [],
         'risk_band_counts': {'low': 0, 'medium': 0, 'high': 0},
         # Volume series has no rows to place, so it is empty rather than a run
@@ -2152,8 +2334,7 @@ def _build_threat_payload(user_email, window):
         dk = format_user_tz(e.date, '%Y-%m-%d')
         if dk not in sev:
             continue
-        band = ('0-40' if e.risk_score <= 40
-                else '41-69' if e.risk_score <= 69 else '70-100')
+        band = risk_band_for_score(e.risk_score)
         sev[dk][band] += 1
     severity_data = {b: [sev[d][b] for d in axis] for b in THREAT_SEVERITY_BANDS}
 
@@ -2370,7 +2551,7 @@ def paginate(query, page):
                       page_size=size, has_prev=page > 1, has_next=page < total_pages)
 
 
-def resolve_scan(user_email):
+def resolve_scan(user_email, allow_empty=False):
     """The scan id to render, and its scope dict.
 
     Order: the session copy, then the durable scan_sessions row, then the newest
@@ -2385,11 +2566,9 @@ def resolve_scan(user_email):
     Returns (scan_id, scope) or (None, None). Rehydrates the session on the way
     out so later code in the same request can keep reading the old key.
 
-    Every candidate is VALIDATED against the emails table. An earlier version
-    returned the session's scan_id unchecked, and because re-scans prune older
-    rows a session could hold an id that no longer had any emails -- the views
-    then took their `if not rows` branch and bounced back to the dashboard even
-    though the database was full.
+    Candidates are validated against stored emails unless allow_empty is true.
+    Result views opt in so a completed zero-email scan has a meaningful empty
+    state instead of looking like no scan ever ran.
     """
     def _has_rows(sid):
         if not sid:
@@ -2406,7 +2585,7 @@ def resolve_scan(user_email):
         return scan_id, session.get('scan_scope')
     # Stale or missing: fall through and re-resolve.
 
-    row = ScanSession.recall(user_email)
+    row = ScanSession.recall(user_email, allow_empty=allow_empty)
     if row is not None:
         session['current_scan_id'] = row.scan_id
         if row.scope_json:
@@ -2457,10 +2636,8 @@ def _build_results_summary(results):
     # Threats are counted the way the Threats BUTTON filters them
     # (category in THREAT_CATEGORIES), NOT by the is_spam flag.
     #
-    # is_spam is true for every category except legitimate, so counting it put
-    # all 273 Promotions and 22 Newsletters inside the Threats total. The card
-    # read 315 while clicking Threats listed 20, which made the card look wrong
-    # rather than making the two disagree.
+    # Historical is_spam values included non-threat bulk mail. Threat totals use
+    # categories so old rows cannot inflate the card or disagree with its filter.
     #
     # This drives both the "Threats" card and the "Threat Rate" card, because
     # spam_percentage below derives from the same count. Scoped to the results
@@ -2517,7 +2694,7 @@ def results_page():
         # filter, otherwise you cannot tell where you are.
         base_query = Email.query.filter_by(user_email=user_email)
         if scope != 'all':
-            scan_id, _scope = resolve_scan(user_email)
+            scan_id, _scope = resolve_scan(user_email, allow_empty=True)
             if scan_id:
                 base_query = base_query.filter(Email.scan_id == scan_id)
             else:
@@ -2537,11 +2714,8 @@ def results_page():
         # dropdown had. It is a real filter now, so it has to be applied here
         # where the whole scan is visible.
         #
-        # `threat` is category-driven rather than is_spam: is_spam is
-        # `category != 'legitimate'`, which counts every newsletter and
-        # promotion as a threat. That definition is still parked, but routing
-        # through it here would make the button disagree with the Category
-        # Distribution counts directly above it.
+        # Category-driven so historical is_spam values cannot count bulk mail as
+        # a threat or make this filter disagree with the category distribution.
         if view_filter == 'threat':
             query = query.filter(Email.category.in_(THREAT_CATEGORIES))
         elif view_filter == 'safe':
@@ -2558,18 +2732,8 @@ def results_page():
         scan_total = len(all_rows)
         rows, meta = paginate(query, page)
 
-        # ONLY an empty SCAN is fatal. An empty FILTER is a valid answer.
-        #
-        # The guard used to be `if not rows`, where rows is the filtered page
-        # slice -- so picking a category with zero emails (Phishing, Malware or
-        # Spam on most inboxes) was indistinguishable from "the scan is empty".
-        # The view then flashed "No emails in this scan. Run a wider analysis",
-        # which was also factually wrong -- the scan had 24 emails -- and
-        # redirected to the dashboard, throwing the user out of a page they had
-        # not left. The zero-match case now renders in place instead.
-        if scan_total == 0:
-            flash('This scan returned no emails. Try a wider date range.', 'info')
-            return redirect(url_for('dashboard'))
+        # An empty scan and an empty filter both render in place. Redirecting an
+        # empty all-history view made the Run Analysis empty state unreachable.
 
         results = [_email_to_dict(e) for e in rows]
         summary = _build_results_summary([_email_to_dict(e) for e in all_rows])
@@ -2628,12 +2792,16 @@ def results_fragment():
         view_filter = 'all'
     page = max(request.args.get('page', 1, type=int), 1)
 
-    scan_id, _scope = resolve_scan(user_email)
-    if not scan_id:
-        return jsonify({'error': 'no_scan'}), 409
+    scope = request.args.get('scope', 'current')
+    if scope != 'all':
+        scan_id, _scope = resolve_scan(user_email, allow_empty=True)
+        if not scan_id:
+            return jsonify({'error': 'no_scan'}), 409
 
     try:
-        query = Email.query.filter_by(user_email=user_email, scan_id=scan_id)
+        query = Email.query.filter_by(user_email=user_email)
+        if scope != 'all':
+            query = query.filter(Email.scan_id == scan_id)
         if cat_filter != 'all' and cat_filter in CATEGORIES_ALL:
             query = query.filter(Email.category == cat_filter)
         if view_filter == 'threat':
@@ -2688,6 +2856,7 @@ def results_fragment():
             'cat_meta': _cat_meta(),
             'view': view_filter,
             'sort': sort_by,
+            'scope': scope,
         })
     except Exception as e:
         logger.error(f"Error in results_fragment: {e}")
@@ -2703,7 +2872,7 @@ def last_scan_page():
         return redirect(url_for('login'))
 
     try:
-        scan_id, _scope = resolve_scan(user_email)
+        scan_id, _scope = resolve_scan(user_email, allow_empty=True)
         if not scan_id:
             flash('No scan has been run in this session. Run an analysis first.', 'info')
             return redirect(url_for('dashboard'))
@@ -2735,12 +2904,7 @@ def last_scan_page():
         scan_total = len(all_rows)
         rows, meta = paginate(query, page)
 
-        # Same rule as results_page: only an empty SCAN is fatal. A filter that
-        # matches nothing renders in place with an empty list, because the user
-        # is still on the results page and should not be thrown to the dashboard.
-        if scan_total == 0:
-            flash('This scan returned no emails. Try a wider date range.', 'info')
-            return redirect(url_for('dashboard'))
+        # Empty scans and zero-match filters both keep the user on this page.
 
         # Summary covers the whole scan, the list below is one page of it.
         results = [_email_to_dict(e) for e in rows]
@@ -2771,7 +2935,7 @@ def last_scan_page():
 
 # ── Email Analysis (sync) ─────────────────────────────────────────────────────
 
-@app.route('/analyze_emails')
+@app.route('/analyze_emails', methods=['POST'])
 @login_required
 @rate_limit(max_req=10, window=60)
 def analyze_emails():
@@ -2867,7 +3031,7 @@ def analyze_text():
 
         start = datetime.now()
         try:
-            pred = predictor.predict_single(text)
+            pred = predictor.predict_single(prepare_for_model(text))
         except Exception:
             return jsonify({'error': 'Model temporarily unavailable'}), 503
 
@@ -2890,6 +3054,9 @@ def analyze_text():
             'category': pred['category'], 'category_info': predictor.get_category_info(pred['category']),
             'is_spam': pred['is_spam'], 'risk_score': pred['risk_score'], 'risk_level': pred['risk_level'],
             'confidence': pred['confidence'],
+            'model_source': pred.get('model_source', 'unknown'),
+            'degraded': pred.get('model_source') != 'roberta+ensemble',
+            'guard_applied': pred.get('guard_applied'),
             'probabilities': {k: v * 100 for k, v in pred['probabilities'].items()},
             'spam_probability': pred['confidence'] if pred['is_spam'] else max(0, 100 - pred['confidence']),
             'analysis_time': round((datetime.now() - start).total_seconds(), 2),
@@ -2899,67 +3066,65 @@ def analyze_text():
         return jsonify({'error': 'Analysis failed'}), 500
 
 
-@app.route('/bulk_analyze', methods=['GET', 'POST'])
-@login_required
-@rate_limit(max_req=5, window=60)
-def bulk_analyze():
-    if request.method == 'GET':
-        return render_template('bulk_analyze.html')
+def _runtime_health():
+    roberta_ready = bool(getattr(predictor, 'roberta_healthy', False))
+    ensemble_ready = getattr(predictor, 'ensemble_model', None) is not None
+    model_ready = bool(predictor.is_trained and (roberta_ready or ensemble_ready))
+    full_fusion = roberta_ready and ensemble_ready
+    model_status = 'active' if full_fusion else ('degraded' if model_ready else 'unavailable')
+
+    database_ready = True
     try:
-        if not request.is_json:
-            return jsonify({'error': 'Content-Type must be application/json'}), 415
-        data = request.get_json()
-        if not data:
-            return jsonify({'error': 'Invalid JSON data'}), 400
-        texts = data.get('texts', [])
-        if not texts or not isinstance(texts, list):
-            return jsonify({'error': 'No texts provided'}), 400
-        if len(texts) > MAX_BATCH_SIZE:
-            return jsonify({'error': f'Batch too large. Maximum {MAX_BATCH_SIZE} texts.'}), 400
+        db.session.execute(text('SELECT 1'))
+    except Exception as exc:
+        database_ready = False
+        db.session.rollback()
+        logger.error('Database readiness check failed: %s', exc)
 
-        start = datetime.now()
-        results, threat_ct = [], 0
-        for i, text in enumerate(texts):
-            if not text.strip():
-                continue
-            try:
-                pred = predictor.predict_single(text)
-                if pred['risk_level'] in ['Critical', 'High']:
-                    threat_ct += 1
-                results.append({
-                    'index': i, 'text': text[:100] + '...' if len(text) > 100 else text,
-                    'category': pred['category'], 'category_info': predictor.get_category_info(pred['category']),
-                    'is_spam': pred['is_spam'], 'risk_score': pred['risk_score'],
-                    'risk_level': pred['risk_level'], 'confidence': pred['confidence'],
-                })
-            except Exception:
-                continue
-
-        spam_ct = sum(1 for r in results if r['is_spam'])
-        return jsonify({
-            'results': results,
-            'summary': {
-                'total_analyzed': len(results), 'spam_detected': spam_ct,
-                'legitimate': len(results) - spam_ct,
-                'spam_percentage': round((spam_ct / len(results)) * 100, 2) if results else 0,
-                'analysis_time': round((datetime.now() - start).total_seconds(), 2),
-                'threat_count': threat_ct, 'critical_count': 0,
-            }
-        })
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    attachment_parsers = {
+        name: importlib.util.find_spec(name) is not None
+        for name in ('pypdf', 'docx')
+    }
+    parsers_ready = all(attachment_parsers.values())
+    core_ready = database_ready and model_ready
+    ready = core_ready and parsers_ready
+    return {
+        'status': 'healthy' if ready and full_fusion else ('degraded' if core_ready else 'unhealthy'),
+        'ready': ready,
+        'database': {'ready': database_ready},
+        'gmail': last_fetch_status(),
+        'classifier': {
+            'ready': model_ready,
+            'status': model_status,
+            'full_fusion': full_fusion,
+            'roberta_ready': roberta_ready,
+            'ensemble_ready': ensemble_ready,
+        },
+        'attachment_parsers': attachment_parsers,
+        'optional_services': {
+            'dns': importlib.util.find_spec('dns') is not None,
+            'explanation': 'configured_not_probed',
+        },
+    }
 
 
 @app.route('/api/status')
 @login_required
 def api_status():
+    health = _runtime_health()
     return jsonify({
         'api_version': '2.0',
-        'model_status': 'active' if predictor.is_trained else 'inactive',
+        'model_status': health['classifier']['status'],
+        'ready': health['ready'],
+        'degraded': health['status'] == 'degraded',
+        'gmail': 'throttled' if health['gmail']['throttled'] else 'ready',
+        'retry_after': int(health['gmail']['retry_after'] or 0),
+        'gmail_failed': int(health['gmail']['failed'] or 0),
+        'services': health,
         'supported_categories': predictor.categories,
         'risk_levels': ['Low', 'Medium', 'High'],
         'endpoints': {
-            'analyze_text': '/api/analyze_text', 'bulk_analyze': '/bulk_analyze',
+            'analyze_text': '/api/analyze_text',
             'start_analysis': '/api/start_analysis', 'status': '/api/status',
         }
     })
@@ -2967,26 +3132,49 @@ def api_status():
 
 @app.route('/health')
 def health_check():
+    health = _runtime_health()
     return jsonify({
-        'status': 'healthy', 'timestamp': datetime.now(timezone.utc).isoformat(),
-        'model_loaded': predictor.is_trained, 'risk_assessment': 'active'
+        **health,
+        'live': True,
+        'timestamp': datetime.now(timezone.utc).isoformat(),
+        'model_loaded': health['classifier']['ready'],
+        'risk_assessment': 'active' if health['ready'] else 'unavailable',
     })
 
 
-@app.route('/set-timezone')
+@app.route('/set-timezone', methods=['POST'])
+@login_required
 def set_timezone():
-    tz = request.args.get('tz', '')
-    if tz:
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({'ok': False, 'reason': 'invalid_preferences'}), 400
+
+    tz = payload.get('tz')
+    locale = payload.get('locale')
+    if tz is None and locale is None:
+        return jsonify({'ok': False, 'reason': 'invalid_preferences'}), 400
+    if tz is not None:
+        if not isinstance(tz, str) or not tz.strip():
+            return jsonify({'ok': False, 'reason': 'invalid_timezone'}), 400
+        tz = tz.strip()
         try:
             ZoneInfo(tz)
-            session['timezone'] = tz
         except Exception:
-            pass
-    locale = request.args.get('locale', '')
-    if locale:
-        locale = locale.replace('-', '_')
+            return jsonify({'ok': False, 'reason': 'invalid_timezone'}), 400
+    if locale is not None:
+        if not isinstance(locale, str) or not locale.strip() or len(locale) > 32:
+            return jsonify({'ok': False, 'reason': 'invalid_locale'}), 400
+        try:
+            locale = str(Locale.parse(locale.strip().replace('-', '_'), sep='_'))
+        except Exception:
+            return jsonify({'ok': False, 'reason': 'invalid_locale'}), 400
+
+    if tz is not None:
+        session['timezone'] = tz
+    if locale is not None:
         session['locale'] = locale
-    return '', 204
+    return jsonify({'ok': True, 'timezone': get_user_timezone(),
+                    'locale': get_user_locale()})
 
 
 @app.route('/api/last_scan')
@@ -3002,7 +3190,7 @@ def api_last_scan():
             return jsonify({'has_results': False, 'message': 'No scan results found.'})
 
         scan_time = recent[0].created_at or datetime.utcnow()
-        threats = sum(1 for e in recent if e.is_spam)
+        threats = sum(1 for e in recent if e.category in THREAT_CATEGORIES)
         high_risk = sum(1 for e in recent if e.risk_level in ['High', 'Critical'])
 
         email_list = [{
@@ -3032,6 +3220,7 @@ def _resolve_explanation(record, subject, body, category, confidence, sender):
     """
     if record.ai_explanation:
         return record.ai_explanation, True
+    body = body or record.snippet or ''
     text = generate_ai_explanation(
         subject, body, category, confidence, sender=sender,
         variant_key=str(record.id),
@@ -3091,13 +3280,37 @@ def view_email(email_id):
         if not full:
             return err_resp('Email content not found', 404)
 
+        try:
+            attachment_info = _inspect_email_attachments(full, gmail_client)
+        except Exception as exc:
+            logger.warning('Attachment inspection failed for %s: %s', email_id, exc)
+            refs = full.get('attachments') or []
+            attachment_info = {
+                'count': len(refs), 'scanned': 0,
+                'findings': [dict(ref, status='unavailable') for ref in refs],
+                'snippet': '', 'prepared_text': '', 'attachment_boost': 0,
+                'status': 'unavailable' if refs else 'empty',
+                'reasons': ['Attachment inspection failed; no threat assumed'],
+                'classifications': [],
+            }
+        risk_before = int(record.risk_score or 0)
+        breakdown = _recompute_attachment_risk(
+            record, attachment_info, full.get('subject') or record.subject or '',
+            full.get('body_text') or full.get('snippet') or record.body or '',
+            full.get('sender') or record.sender or '')
+        breakdown = _refreshed_signal_breakdown(
+            breakdown, 'attachment_findings', attachment_info, risk_before,
+            source='detail_view', risk_after=record.risk_score)
+        _invalidate_attachment_explanation(record, attachment_info)
+        record.risk_breakdown = breakdown
+        record.updated_at = datetime.utcnow()
         analysis = {
             'category': record.category,
             'category_info': predictor.get_category_info(record.category) if record.category else None,
             'is_spam': record.is_spam, 'risk_score': record.risk_score or 0,
             'risk_level': record.risk_level, 'confidence': record.confidence or 0.0,
             'urgency_score': record.urgency_score or 0, 'urgency_level': record.urgency_level,
-            'risk_breakdown': record.risk_breakdown or {}, 'explanation_summary': record.explanation_summary,
+            'risk_breakdown': breakdown, 'explanation_summary': record.explanation_summary,
         }
 
         email_data = {
@@ -3108,6 +3321,9 @@ def view_email(email_id):
             'to': full['to'], 'cc': full['cc'],
             'body_html': sanitize_email_html(full['body_html']),
             'body_text': full['body_text'], 'body_type': full['body_type'], 'snippet': full['snippet'],
+            'attachments': _public_attachment_refs(
+                attachment_info.get('findings'),
+                attachment_info.get('classifications')),
         }
 
         # AI explanation is generated ONCE per email and cached in the DB.
@@ -3116,46 +3332,123 @@ def view_email(email_id):
         ai_text, ai_available = _resolve_explanation(
             record,
             email_data.get('subject', ''),
-            email_data.get('body_text', email_data.get('snippet', '')),
+            email_data.get('body_text') or email_data.get('snippet') or record.snippet or '',
             analysis.get('category', 'unknown'),
             analysis.get('confidence', 0.0),
             full.get('sender_display') or record.sender or '',
         )
         analysis['explanation_summary'] = ai_text or ''
         analysis['ai_available'] = ai_available
-        if ai_available:
-            try:
-                db.session.commit()
-            except Exception:
-                db.session.rollback()
-                logger.warning('Failed to cache AI explanation for email %s', email_id)
-
-        # Action panel context. Undo tokens are read from the undo table, never
-        # from the audit row's consent token, so a used token cannot be replayed.
-        action_rows = []
         try:
-            owner = get_user_email()
-            for row in list_audit(owner):
-                if row.get('email_id') != email_id:
-                    continue
-                undo = ActionUndo.query.filter_by(audit_id=row['id'],
-                                                  state='active').first()
-                row['undo_token'] = undo.token if undo else None
-                action_rows.append(row)
-            write_access = _action_client(owner) is not None
-        except Exception as e:
-            logger.warning('Could not build action panel: %s', e)
-            write_access = False
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            logger.warning('Failed to save refreshed evidence for email %s', email_id)
 
         if is_ajax:
-            return jsonify({'success': True, 'email': email_data, 'analysis': analysis,
-                            'write_access': write_access, 'audit_rows': action_rows})
+            return jsonify({'success': True, 'email': email_data, 'analysis': analysis})
         return render_template('email_view.html', email=email_data, analysis=analysis,
-                               user=current_user, action_write_access=write_access,
-                               action_audit_rows=action_rows)
+                               user=current_user)
     except Exception as e:
         logger.error(f"Error in view_email: {e}")
         return err_resp('An error occurred while loading the email', 500)
+
+
+def _detail_gmail_client():
+    token = session.get('oauth_token')
+    if not token:
+        return None
+    return GmailClient(_ensure_refresh_token(token, get_user_email()))
+
+
+@app.route('/email/<email_id>/domain/recheck', methods=['POST'])
+@login_required
+@rate_limit(max_req=5, window=60, cooldown=True)
+def recheck_email_domain(email_id):
+    user_email = get_user_email()
+    record = Email.query.filter_by(id=email_id, user_email=user_email).first()
+    if not record:
+        return jsonify({'ok': False, 'reason': 'not_found',
+                        'error': 'Email not found'}), 404
+    try:
+        client = _detail_gmail_client()
+        full = client.get_full_email(email_id) if client else None
+    except Exception:
+        full = None
+    if not full:
+        return jsonify({'ok': False, 'reason': 'gmail_unavailable',
+                        'error': 'Unable to load current message headers from Gmail'}), 502
+
+    signal = analyze_domain(full.get('sender') or record.sender,
+                            full.get('headers') or [], network=True, cache={})
+    breakdown = _refreshed_signal_breakdown(
+        record.risk_breakdown or {}, 'domain_evidence', signal,
+        record.risk_score or 0)
+    try:
+        _persist_signal_evidence(db.session, email_id, user_email, signal,
+                                 None, strict=True)
+        record.risk_breakdown = breakdown
+        record.updated_at = datetime.utcnow()
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        logger.exception('Domain recheck persistence failed for %s', email_id)
+        return jsonify({'ok': False, 'reason': 'persistence_failed',
+                        'error': 'Domain evidence could not be saved'}), 500
+    return jsonify({'ok': True, 'domain_evidence': signal,
+                    'signal_refresh': breakdown['signal_refresh'],
+                    'message': 'Domain evidence refreshed; risk score was not recomputed.'})
+
+
+@app.route('/email/<email_id>/attachments/retry', methods=['POST'])
+@login_required
+@rate_limit(max_req=5, window=60, cooldown=True)
+def retry_email_attachments(email_id):
+    user_email = get_user_email()
+    record = Email.query.filter_by(id=email_id, user_email=user_email).first()
+    if not record:
+        return jsonify({'ok': False, 'reason': 'not_found',
+                        'error': 'Email not found'}), 404
+    try:
+        client = _detail_gmail_client()
+        full = client.get_full_email(email_id) if client else None
+        if not full:
+            raise RuntimeError('Gmail content unavailable')
+        attachment_info = _inspect_email_attachments(full, client)
+    except Exception:
+        return jsonify({'ok': False, 'reason': 'gmail_unavailable',
+                        'error': 'Unable to load current attachments from Gmail'}), 502
+
+    risk_before = int(record.risk_score or 0)
+    breakdown = _recompute_attachment_risk(
+        record, attachment_info, full.get('subject') or record.subject or '',
+        full.get('body_text') or full.get('snippet') or record.body or '',
+        full.get('sender') or record.sender or '')
+    breakdown = _refreshed_signal_breakdown(
+        breakdown, 'attachment_findings', attachment_info, risk_before,
+        risk_after=record.risk_score)
+    _invalidate_attachment_explanation(record, attachment_info)
+    try:
+        _persist_signal_evidence(db.session, email_id, user_email, None,
+                                 attachment_info, strict=True)
+        record.risk_breakdown = breakdown
+        record.updated_at = datetime.utcnow()
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        logger.exception('Attachment retry persistence failed for %s', email_id)
+        return jsonify({'ok': False, 'reason': 'persistence_failed',
+                        'error': 'Attachment evidence could not be saved'}), 500
+    return jsonify({
+        'ok': True, 'attachment_findings': attachment_info,
+        'attachments': _public_attachment_refs(
+            attachment_info.get('findings'), attachment_info.get('classifications')),
+        'signal_refresh': breakdown['signal_refresh'],
+        'risk_score': record.risk_score, 'risk_level': record.risk_level,
+        'urgency_score': record.urgency_score,
+        'urgency_level': record.urgency_level,
+        'message': 'Attachments rechecked; risk and urgency were recomputed.',
+    })
 
 
 # ── Async Analysis API ────────────────────────────────────────────────────────
@@ -3180,25 +3473,25 @@ def start_analysis():
     # Identifies this run. Stored rows carry it so /results and /last-scan can
     # show the scan the user just chose rather than every email ever analysed.
     scan_id = secrets.token_hex(8)
-    session['current_scan_id'] = scan_id
     # The human-readable half of the scope, so Results, Last Scan and Analytics
     # can all say what was scanned without re-deriving it from a query string.
     scope = {'period': period, 'from_date': from_date,
              'to_date': to_date, 'max_count': max_count}
+    stored = _store_analysis_task(task_id, {
+        'progress': 0, 'status': 'Initializing...', 'user_email': user_email,
+        'complete': False, 'cancelled': False, 'error': None,
+        'timestamp': datetime.now().timestamp(),
+        'scan_id': scan_id, 'scope': scope,
+    })
+    if not stored:
+        return jsonify({'error': 'Analysis capacity reached. Try again later.'}), 503
+
+    session['current_scan_id'] = scan_id
     session['scan_scope'] = scope
     # Also write it outside the session. The session copy is lost on browser
     # restart, which used to send /results and /last-scan straight back to the
     # dashboard even though the emails were in the database.
     ScanSession.remember(get_user_email(), scan_id, scope)
-    with analysis_tasks_lock:
-        analysis_tasks[task_id] = {
-            'progress': 0, 'status': 'Initializing...', 'user_email': user_email,
-            'complete': False, 'cancelled': False, 'error': None,
-            'timestamp': datetime.now().timestamp(),
-            'scan_id': scan_id,
-            'scope': {'period': period, 'from_date': from_date,
-                      'to_date': to_date, 'max_count': max_count},
-        }
 
     t = threading.Thread(target=_run_analysis_bg,
                          args=(task_id, oauth_token, user_email, app,
@@ -3220,6 +3513,7 @@ def cancel_analysis(task_id):
         return jsonify({'error': 'Not authenticated'}), 401
 
     with analysis_tasks_lock:
+        _prune_analysis_tasks_locked()
         task = analysis_tasks.get(task_id)
     if not task:
         return jsonify({'error': 'Task not found'}), 404
@@ -3240,6 +3534,7 @@ def cancel_analysis(task_id):
 @rate_limit(max_req=600, window=60)
 def analysis_status(task_id):
     with analysis_tasks_lock:
+        _prune_analysis_tasks_locked()
         task = analysis_tasks.get(task_id)
     if not task:
         return jsonify({'error': 'Task not found'}), 404
@@ -3285,15 +3580,63 @@ def regenerate_explanation(email_id):
     return jsonify({'ok': True, 'explanation': text})
 
 
+@app.route('/api/summarize_email/<email_id>', methods=['POST'])
+@login_required
+def summarize_email(email_id):
+    """Return a short summary without changing the cached explanation."""
+    record = Email.query.filter_by(id=email_id,
+                                   user_email=get_user_email()).first_or_404()
+    subject = record.subject or ''
+    body = record.body or record.snippet or ''
+    sender = record.sender or ''
+    attachment_info = ((record.risk_breakdown or {}).get(
+        'attachment_findings') or {})
+    # Summaries must describe current attachment content, not stale stored facts.
+    try:
+        client = _detail_gmail_client()
+        full = client.get_full_email(email_id) if client else None
+        if full:
+            subject = full.get('subject') or subject
+            body = (full.get('body_text') or full.get('snippet') or body)
+            sender = full.get('sender') or sender
+            if full.get('attachments'):
+                attachment_info = _inspect_email_attachments(full, client)
+    except Exception as exc:
+        logger.warning('Summary attachment inspection failed for %s: %s',
+                       email_id, exc)
+    summary = generate_ai_summary(
+        subject, body, record.category or 'unknown', sender=sender,
+        attachment_findings=attachment_info)
+    if not summary:
+        return jsonify({'ok': False, 'reason': 'ai_unavailable'}), 503
+    sender_address = _sender_address(sender)
+    sender_domain = extract_sender_domain(sender_address) or 'unknown'
+    sender_label = sender_address or sender or 'Unknown sender'
+    return jsonify({
+        'ok': True,
+        'summary': summary,
+        'meta': {
+            'sender': sender_label,
+            'sender_domain': sender_domain,
+            'category': record.category or 'unknown',
+            'attachment_count': len(attachment_info.get('findings') or []),
+        },
+    })
+
+
 # ── Mail actions: review, consent, execute, undo, audit ────────────────────────
 
 _ACTION_CONSEQUENCES = {
-    'label': 'Adds a label to this message. Reversible.',
-    'quarantine': 'Moves this message to Spam and out of the inbox. Reversible.',
-    'block_sender': 'Creates a Gmail filter sending future mail from this sender to Spam. Reversible.',
-    'delete': 'Schedules deletion for 24 hours from now. Must be confirmed by typing DELETE.',
+    'label': 'Adds the Threat label to each selected message. Reversible for 24 hours.',
+    'quarantine': 'Moves each selected message to Spam and out of the inbox. Reversible for 24 hours.',
+    'block_sender': ('Creates one Gmail filter per selected sender or domain; '
+                     'future mail is archived out of the Inbox, not marked as Spam. '
+                     'Reversible for 24 hours.'),
+    'delete': 'Moves each selected message to Trash now and schedules permanent deletion after 24 hours. Undo restores it during that window; Cancel stops the purge but leaves it in Trash. Type DELETE to confirm.',
 }
 _VALID_ACTIONS = frozenset(_ACTION_CONSEQUENCES)
+MAX_ACTION_EMAILS = 100
+ACTION_REVIEW_MINUTES = 30
 
 
 def _action_client(user_email):
@@ -3305,6 +3648,17 @@ def _action_client(user_email):
     return GmailActionClient(GmailClient(token))
 
 
+def _worker_action_client(user_email):
+    store = OAuthStore.query.get(user_email)
+    if not store or not store.refresh_token:
+        return None
+    token = _ensure_refresh_token({
+        'refresh_token': store.refresh_token,
+        'scope': 'https://www.googleapis.com/auth/gmail.modify',
+    }, user_email)
+    return GmailActionClient(GmailClient(token))
+
+
 def _has_write_access(user_email=None):
     """Safe check for UI state. Never raises into a page render."""
     try:
@@ -3313,75 +3667,199 @@ def _has_write_access(user_email=None):
         return False
 
 
-def _action_payload(data):
-    action = str(data.get('action') or '')
-    email_id = str(data.get('email_id') or '')
-    target = str(data.get('target') or '')
-    if action not in _VALID_ACTIONS or not email_id or not target:
+def _sender_address(sender):
+    address = parseaddr(str(sender or ''))[1].strip()
+    if address.count('@') != 1 or any(char in address for char in '\r\n'):
+        return ''
+    return address
+
+
+def _get_action_review(token, user_email):
+    reviews = session.get('_action_reviews') or {}
+    key = str(token or '')
+    review = reviews.get(key)
+    if not review or review.get('user_email') != user_email:
         return None
-    return action, email_id, target
+    if datetime.now(timezone.utc).timestamp() - review['created_at'] > (
+            ACTION_REVIEW_MINUTES * 60):
+        reviews.pop(key, None)
+        session['_action_reviews'] = reviews
+        return None
+    return review
 
 
 @app.route('/actions/review', methods=['POST'])
 @login_required
 def action_review():
-    data = request.get_json(silent=True) or {}
-    parsed = _action_payload(data)
-    if parsed is None:
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    action = str(data.get('action') or '')
+    if action not in _VALID_ACTIONS:
         return jsonify({'ok': False, 'reason': 'invalid_action'}), 400
-    action, email_id, target = parsed
+    email_ids = data.get('email_ids')
+    if email_ids is None:
+        email_ids = [data.get('email_id')]
+    if not isinstance(email_ids, list):
+        return jsonify({'ok': False, 'reason': 'invalid_selection'}), 400
+    email_ids = list(dict.fromkeys(str(value or '') for value in email_ids))
+    if not email_ids or len(email_ids) > MAX_ACTION_EMAILS or not all(email_ids):
+        return jsonify({'ok': False, 'reason': 'invalid_selection'}), 400
     user_email = get_user_email()
-    row = Email.query.filter_by(id=email_id, user_email=user_email).first()
-    return jsonify({'ok': True, 'review': {
-        'user_email': user_email, 'email_id': email_id,
-        'subject': row.subject if row else '', 'action': action,
-        'target': target, 'reason': str(data.get('reason') or ''),
+    rows = Email.query.filter(
+        Email.id.in_(email_ids), Email.user_email == user_email).all()
+    by_id = {row.id: row for row in rows}
+    if len(rows) != len(email_ids):
+        return jsonify({'ok': False, 'reason': 'email_not_found'}), 404
+
+    if action == 'block_sender':
+        block_scope = str(data.get('block_scope') or 'senders')
+        if block_scope not in ('senders', 'domains'):
+            return jsonify({'ok': False, 'reason': 'invalid_action'}), 400
+        targets = {}
+        for email_id in email_ids:
+            row = by_id[email_id]
+            address = _sender_address(row.sender)
+            if not address:
+                return jsonify({'ok': False, 'reason': 'sender_unavailable'}), 400
+            domain = extract_sender_domain(address)
+            target = '@' + domain if block_scope == 'domains' else address
+            if not target:
+                return jsonify({'ok': False, 'reason': 'sender_unavailable'}), 400
+            targets.setdefault(target, email_id)
+        items = [{'email_id': email_id, 'action': action, 'target': target}
+                 for target, email_id in targets.items()]
+    else:
+        items = [{'email_id': email_id, 'action': action,
+                  'target': 'Threat' if action == 'label' else email_id}
+                 for email_id in email_ids]
+
+    token = secrets.token_urlsafe(24)
+    display_targets = ([item['target'] for item in items[:5]]
+                       if action == 'block_sender' else [{
+                           'label': 'Threat label',
+                           'quarantine': 'Spam, out of Inbox',
+                           'delete': 'Trash now; permanent delete after 24 hours',
+                       }[action]])
+    review = {
+        'review_token': token, 'user_email': user_email, 'action': action,
+        'email_ids': email_ids, 'items': items,
+        'messages': [{
+            'email_id': row.id,
+            'subject': (row.subject or '(no subject)')[:500],
+            'sender': row.sender or '',
+        } for row in (by_id[email_id] for email_id in email_ids)],
+        'targets': display_targets,
+        'item_count': len(items),
         'consequences': _ACTION_CONSEQUENCES[action],
         'requires_confirmation': action == 'delete',
         'undo_available': True,
-    }})
+        'cancellable': action == 'delete',
+        'created_at': datetime.now(timezone.utc).timestamp(),
+    }
+    reviews = session.get('_action_reviews') or {}
+    cutoff = review['created_at'] - ACTION_REVIEW_MINUTES * 60
+    reviews = {key: value for key, value in reviews.items()
+               if value.get('created_at', 0) >= cutoff}
+    while len(reviews) >= 20:
+        reviews.pop(next(iter(reviews)))
+    reviews[token] = review
+    session['_action_reviews'] = reviews
+    return jsonify({'ok': True, 'review': review})
 
 
 @app.route('/actions/consent', methods=['POST'])
 @login_required
 def action_consent():
-    data = request.get_json(silent=True) or {}
-    parsed = _action_payload(data)
-    if parsed is None:
-        return jsonify({'ok': False, 'reason': 'invalid_action'}), 400
-    action, email_id, target = parsed
-    token = request_consent(get_user_email(), email_id, action, target,
-                            str(data.get('reason') or ''))
-    return jsonify({'ok': True, 'token': token})
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    user_email = get_user_email()
+    review = _get_action_review(data.get('review_token'), user_email)
+    if review is None:
+        return jsonify({'ok': False, 'reason': 'review_not_found'}), 404
+    request_key = str(data.get('request_key') or '')
+    if not 8 <= len(request_key) <= 100:
+        return jsonify({'ok': False, 'reason': 'request_key_required'}), 400
+    if review['action'] == 'delete' and str(data.get('confirm_text') or '') != CONFIRM_TEXT:
+        return jsonify({'ok': False, 'reason': 'confirmation_required'}), 400
+    items = []
+    for index, item in enumerate(review['items']):
+        reviewed = dict(item)
+        reviewed['request_key'] = ('%s:%d' % (request_key, index))[:128]
+        items.append(reviewed)
+    try:
+        tokens = request_consent(user_email, items, reason='Reviewed selection')
+    except ValueError as exc:
+        return jsonify({'ok': False, 'reason': str(exc)}), 400
+    return jsonify({'ok': True, 'tokens': tokens,
+                    'token': tokens[0] if len(tokens) == 1 else None})
 
 
 @app.route('/actions/execute', methods=['POST'])
 @login_required
 def action_execute():
-    data = request.get_json(silent=True) or {}
-    client = _action_client(get_user_email())
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    user_email = get_user_email()
+    client = _action_client(user_email)
     if client is None:
         return jsonify({'ok': False, 'reason': 'write_access_required'}), 403
-    result = execute_action(str(data.get('token') or ''), client,
-                            confirm_text=str(data.get('confirm_text') or ''))
-    return jsonify(result), (200 if result['ok'] else 400)
+    result = execute_action(
+        str(data.get('token') or ''), user_email, client,
+        confirm_text=str(data.get('confirm_text') or ''))
+    status = 200 if result['ok'] else (
+        409 if result.get('reason') == 'action_in_progress' else
+        404 if result.get('reason') == 'consent_required' else 400)
+    return jsonify(result), status
 
 
 @app.route('/actions/undo', methods=['POST'])
 @login_required
 def action_undo():
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
     client = _action_client(get_user_email())
     if client is None:
         return jsonify({'ok': False, 'reason': 'write_access_required'}), 403
-    result = undo_action(str(data.get('token') or ''), client)
-    return jsonify(result), (200 if result['ok'] else 400)
+    result = undo_action(str(data.get('token') or ''), get_user_email(), client)
+    status = 200 if result['ok'] else (
+        404 if result.get('reason') == 'undo_unavailable' else 400)
+    return jsonify(result), status
+
+
+@app.route('/actions/cancel', methods=['POST'])
+@login_required
+def action_cancel():
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    try:
+        audit_id = int(data.get('audit_id'))
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'reason': 'invalid_action'}), 400
+    result = cancel_scheduled_delete(audit_id, get_user_email())
+    status = 200 if result['ok'] else (
+        404 if result.get('reason') == 'delete_not_found' else 409)
+    return jsonify(result), status
 
 
 @app.route('/actions/audit', methods=['GET'])
 @login_required
 def action_audit():
-    return jsonify({'ok': True, 'rows': list_audit(get_user_email())})
+    response = jsonify({'ok': True, 'rows': list_audit(get_user_email())})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.cli.group('mail-actions')
+def mail_actions_cli():
+    """Durable mailbox-action worker commands."""
+
+
+@mail_actions_cli.command('run-due')
+def mail_actions_run_due():
+    """Permanently purge consented trash whose 24-hour delay has elapsed."""
+    with app.app_context():
+        summary = run_due_deletes(_worker_action_client)
+    click.echo(json.dumps(summary, sort_keys=True))
 
 
 # ── Error Handlers ─────────────────────────────────────────────────────────────

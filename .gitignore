@@ -166,6 +166,7 @@ audit/
 plans/
 swark-output/
 fix_*.py
+!migrations/versions/fix_updated_at_trigger.py
 chk*.py
 check*.py
 build_*.py

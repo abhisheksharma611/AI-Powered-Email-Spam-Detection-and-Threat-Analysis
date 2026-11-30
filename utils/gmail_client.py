@@ -1,14 +1,26 @@
 import base64
 import email
+import logging
 import html as html_mod
 from email.mime.text import MIMEText
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from google.oauth2.credentials import Credentials
+from google_auth_httplib2 import AuthorizedHttp
+import httplib2
 import json
 from datetime import datetime, timezone
 from bs4 import BeautifulSoup
 import re
+
+from utils.attachment_intel import MAX_ATTACHMENTS
+
+ATTACHMENT_TIMEOUT_SECONDS = 10
+logger = logging.getLogger(__name__)
+
+
+class AttachmentFetchError(Exception):
+    """Raised when Gmail attachment bytes cannot be fetched."""
 
 
 class GmailFetchStatus:
@@ -519,12 +531,7 @@ class GmailClient:
 
     @staticmethod
     def _attachment_refs(payload):
-        """Filename/ID pairs for supported text attachments, capped at five.
-
-        shortcut: bytes are not fetched during the list scan, so attachment
-        signals stay off unless SCAN_ATTACHMENTS is enabled; upgrade when a
-        full-body pipeline exists.
-        """
+        """Return bounded metadata for every named attachment, without bytes."""
         refs = []
 
         def walk(parts):
@@ -534,31 +541,66 @@ class GmailClient:
                     continue
                 body = part.get('body') or {}
                 attachment_id = body.get('attachmentId')
+                inline_data = body.get('data')
                 filename = part.get('filename') or ''
-                if not attachment_id or not filename:
+                if not filename or (not attachment_id and not inline_data):
                     continue
-                lower = filename.lower()
-                if not lower.endswith(('.pdf', '.docx', '.txt', '.png',
-                                       '.jpg', '.jpeg', '.gif', '.webp')):
-                    continue
-                if len(refs) == 5:
+                if len(refs) == MAX_ATTACHMENTS:
                     return
-                refs.append({'filename': filename, 'attachmentId': attachment_id,
-                             'size': int(body.get('size') or 0)})
+                try:
+                    size = int(body.get('size') or 0)
+                except (TypeError, ValueError):
+                    size = 0
+                ref = {
+                    'filename': filename,
+                    'mime_type': part.get('mimeType'),
+                    'size': size,
+                }
+                if attachment_id:
+                    ref['attachmentId'] = attachment_id
+                else:
+                    try:
+                        padded = inline_data + '=' * (-len(inline_data) % 4)
+                        data = base64.urlsafe_b64decode(padded)
+                    except Exception:
+                        continue
+                    ref['data'] = data
+                    ref['inline'] = True
+                    ref['size'] = len(data) or size
+                refs.append(ref)
 
         walk((payload or {}).get('parts') or [])
         return refs
 
     def get_attachment(self, message_id, attachment_id):
-        """Fetch one attachment's bytes. Failure returns None, never raises."""
+        """Fetch bounded attachment bytes; timeouts remain distinguishable."""
+        self.last_attachment_error = None
+        http = httplib2.Http(timeout=ATTACHMENT_TIMEOUT_SECONDS)
         try:
+            authorized_http = AuthorizedHttp(self.credentials, http=http)
             data = self.service.users().messages().attachments().get(
-                userId='me', id=message_id, attachmentId=attachment_id
-            ).execute().get('data')
-            return base64.urlsafe_b64decode(data) if data else None
-        except Exception as e:
-            print(f"Error fetching attachment {attachment_id}: {e}")
+                userId='me', messageId=message_id, id=attachment_id
+            ).execute(num_retries=0, http=authorized_http).get('data')
+            if not data:
+                return None
+            padded = data + '=' * (-len(data) % 4)
+            return base64.urlsafe_b64decode(padded)
+        except TimeoutError:
+            raise
+        except HttpError as exc:
+            status = getattr(getattr(exc, 'resp', None), 'status', 'unknown')
+            self.last_attachment_error = 'http_%s' % status
+            logger.warning('Attachment fetch HTTP error: id=%s status=%s error=%s',
+                           attachment_id, status, str(exc)[:200])
             return None
+        except Exception as exc:
+            self.last_attachment_error = '%s: %s' % (
+                type(exc).__name__, str(exc)[:120])
+            logger.warning('Attachment fetch failed: id=%s type=%s error=%s',
+                           attachment_id, type(exc).__name__, str(exc)[:200])
+            return None
+        finally:
+            http.close()
 
     def get_email_content(self, message_id):
         """Get content of a specific email"""
@@ -792,7 +834,9 @@ class GmailClient:
                 'body_type': body_result.get('type', 'text'),
                 'snippet': message.get('snippet', ''),
                 'thread_id': message.get('threadId', ''),
-                'label_ids': message.get('labelIds', [])
+                'label_ids': message.get('labelIds', []),
+                'headers': headers,
+                'attachments': self._attachment_refs(message['payload']),
             }
             
             return email_data
@@ -873,7 +917,7 @@ class GmailClient:
                         'text': html_mod.unescape(text_body).strip(),
                         'type': 'text'}
             else:
-                return {'html': '', 'text': 'No content available', 'type': 'text'}
+                return {'html': '', 'text': '', 'type': 'text'}
                 
         except Exception as e:
             print(f"Error extracting full body: {str(e)}")

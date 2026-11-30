@@ -15,12 +15,16 @@ depends_on = None
 
 
 def upgrade():
-    op.add_column('attachment_scans',
-                  sa.Column('category', sa.String(length=50), nullable=True))
-    op.add_column('attachment_scans',
-                  sa.Column('confidence', sa.Float(), nullable=True))
-    op.add_column('attachment_scans',
-                  sa.Column('risk_score', sa.Integer(), nullable=True))
+    existing = {column['name'] for column in sa.inspect(op.get_bind()).get_columns(
+        'attachment_scans'
+    )}
+    for name, column_type in (
+        ('category', sa.String(length=50)),
+        ('confidence', sa.Float()),
+        ('risk_score', sa.Integer()),
+    ):
+        if name not in existing:
+            op.add_column('attachment_scans', sa.Column(name, column_type, nullable=True))
 
 
 def downgrade():

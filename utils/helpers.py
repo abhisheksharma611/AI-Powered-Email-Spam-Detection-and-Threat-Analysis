@@ -1,7 +1,12 @@
+import logging
 import re
 from datetime import datetime, timedelta
 from typing import Dict, List, Any
 import bleach
+
+from utils.risk import risk_level_for_score
+
+logger = logging.getLogger(__name__)
 
 
 # ============================================================================
@@ -16,6 +21,9 @@ def sanitize_email_html(html: str) -> str:
     """
     if not html:
         return html
+
+    html = re.sub(r'<script\b[^>]*>.*?(?:</script\s*>|\Z)', '', html,
+                  flags=re.IGNORECASE | re.DOTALL)
     
     allowed_tags = [
         'p', 'div', 'span', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
@@ -351,31 +359,7 @@ def _calculate_urgency_from_text(email_text: str, base_score: int = 0) -> int:
 
 
 def calculate_urgency_level(score: int) -> str:
-    """
-    Determine urgency level based on score.
-    
-    Args:
-        score: Urgency score (0-100)
-    
-    Returns:
-        Urgency level: 'High', 'Medium', or 'Low'
-    High is >= 70, not >= 61.
-
-    There were three cutoffs for one concept: this function said 61, the
-    Analytics card hardcoded >= 70, and sender-reputation counted >= 70. An
-    email scoring 61-69 was therefore labelled High in some places and dropped
-    in others. 70 is the value most of the code already used and the one the UI
-    was written around, so it is now the single source.
-
-    Low/Medium keep the 40/41 boundary that risk_level_for_score uses, so the
-    two scales line up: High 70-100, Medium 41-69, Low 0-40.
-    """
-    if score >= 70:
-        return 'High'
-    elif score >= 41:
-        return 'Medium'
-    else:
-        return 'Low'
+    return risk_level_for_score(score)
 
 
 # ============================================================================
@@ -510,55 +494,30 @@ def learn_keywords_from_email(subject: str, body: str, category: str, db_session
         return 0
     
     try:
-        # Combine subject and body for extraction
         combined_text = f"{subject or ''} {body or ''}"
-        
-        # Extract keywords
         keywords = extract_keywords_from_text(combined_text)
-        
         if not keywords:
             return 0
-        
+
         learned_count = 0
-        
-        for keyword in keywords:
-            # Get or create the keyword entry
-            existing_keyword = db_session.query(LearnedKeyword).filter_by(
-                keyword=keyword, user_email=user_email
-            ).first()
-            
-            if existing_keyword:
-                # Increment frequency
-                existing_keyword.frequency += 1
-                
-                # Update weight based on frequency (cap at 20)
-                # Base weight is 5, increases by 1 for each occurrence above 5
-                existing_keyword.weight = min(5 + (existing_keyword.frequency - 1), 20)
-                
-                # Update category if different
-                if existing_keyword.category != category:
-                    existing_keyword.category = category
-            else:
-                # Create new learned keyword
-                new_keyword = LearnedKeyword(
-                    keyword=keyword,
-                    category=category,
-                    frequency=1,
-                    weight=5,
-                    user_email=user_email
-                )
-                db_session.add(new_keyword)
-            
-            learned_count += 1
-        
-        # Commit the changes
-        db_session.commit()
-        
+        with db_session.begin_nested():
+            for keyword in keywords:
+                existing_keyword = db_session.query(LearnedKeyword).filter_by(
+                    keyword=keyword, user_email=user_email).first()
+                if existing_keyword:
+                    existing_keyword.frequency += 1
+                    existing_keyword.weight = min(
+                        5 + (existing_keyword.frequency - 1), 20)
+                    if existing_keyword.category != category:
+                        existing_keyword.category = category
+                else:
+                    db_session.add(LearnedKeyword(
+                        keyword=keyword, category=category, frequency=1,
+                        weight=5, user_email=user_email))
+                learned_count += 1
         return learned_count
-    
-    except Exception as e:
-        print(f"Error learning keywords: {str(e)}")
-        db_session.rollback()
+    except Exception as exc:
+        logger.warning('Could not learn keywords: %s', exc)
         return 0
 
 
@@ -703,8 +662,11 @@ def build_risk_breakdown(base_score: int, ml_score: int, urgency_boost: int,
     Returns:
         Dictionary with risk breakdown structure
     """
-    # Calculate final score ensuring it doesn't exceed 100
-    final_score = min(base_score + ml_score + urgency_boost + keyword_boost + sender_boost, 100)
+    # base_score already includes the model-confidence calculation. ml_score is
+    # diagnostic and must not be added a second time.
+    final_score = min(
+        base_score + urgency_boost + keyword_boost + sender_boost
+        + domain_boost + attachment_boost, 100)
     
     breakdown = {
         "base_score": base_score,

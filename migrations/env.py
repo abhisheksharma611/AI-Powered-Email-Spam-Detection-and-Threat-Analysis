@@ -1,63 +1,47 @@
-from logging.config import fileConfig
-from sqlalchemy import engine_from_config
-from sqlalchemy import pool
-from alembic import context
 import os
 import sys
+from logging.config import fileConfig
 
-# Add the parent directory to sys.path
+import sqlalchemy as sa
+from alembic import context
+from sqlalchemy import engine_from_config, pool
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-# Import the Flask app and db
-from app import app, db
-from models.email_model import Email, SenderReputation
+from config import Config
+from models.email_model import db
 
-# this is the Alembic Config object
 config = context.config
-
-# Interpret the config file for Python logging
-# Fix: Point to the correct alembic.ini location in the root directory
-import os
 config_file = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'alembic.ini')
-if os.path.exists(config_file):
-    fileConfig(config_file)
-else:
-    # Fallback: use the config from the config object
-    if config.config_file_name is not None:
-        fileConfig(config.config_file_name)
+fileConfig(config_file)
 
-# Set the target metadata
 target_metadata = db.metadata
+database_url = os.environ.get('DATABASE_URL') or Config.SQLALCHEMY_DATABASE_URI
+config.set_main_option('sqlalchemy.url', database_url.replace('%', '%%'))
 
-def run_migrations_offline() -> None:
-    """Run migrations in 'offline' mode."""
-    url = app.config.get('SQLALCHEMY_DATABASE_URI')
+
+def run_migrations_offline():
     context.configure(
-        url=url,
+        url=database_url,
         target_metadata=target_metadata,
         literal_binds=True,
-        dialect_opts={"paramstyle": "named"},
+        dialect_opts={'paramstyle': 'named'},
     )
-
     with context.begin_transaction():
         context.run_migrations()
 
-def run_migrations_online() -> None:
-    """Run migrations in 'online' mode."""
-    # Get the database URL from the Flask app config
-    url = app.config.get('SQLALCHEMY_DATABASE_URI')
-    
-    # Create engine directly from the URL
-    from sqlalchemy import create_engine
-    connectable = create_engine(url, poolclass=pool.NullPool)
 
+def run_migrations_online():
+    connectable = engine_from_config(
+        config.get_section(config.config_ini_section, {}),
+        prefix='sqlalchemy.',
+        poolclass=pool.NullPool,
+    )
     with connectable.connect() as connection:
-        context.configure(
-            connection=connection, target_metadata=target_metadata
-        )
-
+        context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():
             context.run_migrations()
+
 
 if context.is_offline_mode():
     run_migrations_offline()
