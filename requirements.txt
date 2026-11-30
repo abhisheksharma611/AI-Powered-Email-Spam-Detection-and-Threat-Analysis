@@ -32,8 +32,9 @@ authlib==1.2.1
 datasets>=2.10,<2.15
 torch>=2.0,<2.2
 transformers>=4.30,<4.36
-# Signed, GPU-capable inference runtime for the exported RoBERTa model
-onnxruntime-directml==1.24.4
+# Signed DirectML runtime on Windows; portable CPU runtime on other platforms.
+onnxruntime-directml==1.24.4; sys_platform == "win32"
+onnxruntime==1.24.4; sys_platform != "win32"
 onnx==1.18.0
 huggingface-hub>=0.16,<0.18
 safetensors>=0.3
