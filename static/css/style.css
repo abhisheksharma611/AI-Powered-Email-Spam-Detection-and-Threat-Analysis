@@ -3373,11 +3373,15 @@ footer .container .row {
     flex-wrap: wrap;
     gap: 8px;
     min-height: 36px;
-    padding: 6px 0;
+    padding: 6px 8px;
     border-top: 1px solid var(--rs-border);
+    border-radius: 8px;
     font-size: .8125rem;
     color: var(--rs-text);
+    transition: background-color .12s ease;
 }
+.action-history-row:hover,
+.action-history-row:focus-within { background: var(--surface-subtle); }
 .action-history-main {
     display: flex;
     flex: 0 1 auto;
@@ -3403,11 +3407,25 @@ footer .container .row {
     font-size: .8125rem;
     font-weight: 600;
     line-height: 1;
+    cursor: pointer;
+    transition: background-color .12s ease, color .12s ease, border-color .12s ease;
 }
 .action-history-btn:hover { background: rgba(148, 163, 184, .12); }
+.action-history-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.action-history-btn[data-kind="undo"] {
+    color: var(--warning-text);
+    background: var(--warning-bg);
+    border-color: var(--warning);
+}
+.action-history-btn[data-kind="undo"]:hover { background: var(--warning); color: #fff; }
 .action-history-btn[data-kind="cancel"] {
-    color: var(--danger-color, #dc2626);
-    border-color: var(--danger-color, #dc2626);
+    color: var(--danger-text);
+    background: var(--danger-bg);
+    border-color: var(--danger);
+}
+.action-history-btn[data-kind="cancel"]:hover { background: var(--danger); color: #fff; }
+@media (prefers-reduced-motion: reduce) {
+    .action-history-row, .action-history-btn { transition: none; }
 }
 @media (max-width: 767px) {
     .action-history-row { align-items: flex-start; }
@@ -3425,7 +3443,16 @@ footer .container .row {
 }
 
 .bulk-toolbar { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
-.bulk-toolbar-main { display: contents; }
+/* One fixed row: Select all | 4 buttons + undo | selection text. Panels
+   (review, AI results) are full-width siblings below and never push this
+   row around. The actions group scrolls sideways instead of wrapping. */
+.bulk-toolbar-main {
+    display: flex;
+    flex-basis: 100%;
+    align-items: center;
+    gap: 0.6rem;
+    min-width: 0;
+}
 .bulk-select-all {
     min-height: 44px;
     display: inline-flex;
@@ -3438,7 +3465,15 @@ footer .container .row {
 }
 .bulk-select-all input { width: 18px; height: 18px; flex: 0 0 auto; }
 .bulk-select-all:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
-.bulk-toolbar-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-left: 0; order: 1; }
+.bulk-toolbar-actions {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 0.5rem;
+    margin-left: 0;
+    order: 1;
+    min-width: 0;
+    overflow-x: auto;
+}
 .bulk-toolbar .btn {
     min-height: 44px;
     min-width: 44px;
@@ -3452,6 +3487,86 @@ footer .container .row {
 .bulk-ai-summarize { font-weight: 600; opacity: 1; }
 .bulk-ai-summarize:disabled,
 .bulk-ai-summarize[aria-busy="true"] { opacity: 0.5; }
+
+/* Sender review queue (Threat Console). The an-* panel styles only exist
+   inside analytics.html's inline block, so this page gets its own rules from
+   the global tokens. */
+.sender-queue .an-card {
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--border-radius-lg);
+    overflow: hidden;
+}
+.sender-queue .an-head {
+    background: var(--accent);
+    color: #fff;
+    padding: .7rem 1rem;
+}
+.sender-queue .an-head h5 { margin: 0; font-size: .95rem; font-weight: 700; color: #fff; }
+.sender-queue .an-head small { color: #fff; opacity: .92; font-size: .77rem; }
+.sender-queue .an-body { padding: .85rem 1rem 1rem; }
+.sender-queue .an-table { width: 100%; font-size: .83rem; border-collapse: collapse; }
+.sender-queue .an-table th {
+    background: var(--surface);
+    color: var(--text-muted);
+    padding: .5rem .6rem;
+    text-align: left;
+    font-size: .72rem;
+    font-weight: 700;
+    border-bottom: 1px solid var(--border);
+}
+.sender-queue .an-table td {
+    padding: .5rem .6rem;
+    border-bottom: 1px solid var(--border);
+    color: var(--text);
+    vertical-align: middle;
+}
+.sender-queue .an-table tbody tr:last-child td { border-bottom: none; }
+.sender-queue .an-table .num { text-align: right; }
+.sender-queue .an-table .mono { font-family: var(--font-mono, monospace); }
+.sender-queue .sender-select-label { display: inline-flex; align-items: center; gap: .4rem; }
+.sender-queue .sender-select-label input { width: 18px; height: 18px; }
+
+/* ── Progress strip for a running bulk apply: one calm line above the review. */
+.bulk-progress {
+    flex-basis: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 0.75rem;
+    padding: 0.55rem 0.85rem;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 8px;
+    background: var(--surface-subtle);
+    color: var(--text);
+    font-size: 0.82rem;
+    font-weight: 600;
+}
+.bulk-progress[hidden] { display: none; }
+.bulk-progress-text { flex: 0 0 auto; }
+.bulk-progress-bar {
+    flex: 1 1 auto;
+    height: 8px;
+    margin: 0;
+    border-radius: 4px;
+    background: var(--border);
+    overflow: hidden;
+}
+.bulk-progress-bar .progress-bar { background: var(--accent); }
+.bulk-progress .btn { flex: 0 0 auto; }
+
+/* Row state badges: one colour per action, from the theme's semantic tokens. */
+.action-state-badge { font-weight: 600; border: 1px solid transparent; }
+.action-state-badge[data-action="quarantine"] {
+    background: var(--warning-bg); color: var(--warning-text); border-color: var(--warning);
+}
+.action-state-badge[data-action="block_sender"] {
+    background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger);
+}
+.action-state-badge[data-action="delete"] {
+    background: var(--info-bg); color: var(--info-text); border-color: var(--info);
+}
 
 .bulk-action-state {
     min-width: 0;
@@ -3585,8 +3700,9 @@ footer .container .row {
 
 @media (max-width: 575px) {
     .bulk-toolbar, .bulk-action-bar { padding: 0.85rem; }
-    .bulk-toolbar-main .bulk-toolbar-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .bulk-toolbar-main .bulk-toolbar-actions .btn:last-child { grid-column: 1 / -1; }
+    /* The action row keeps its single line at every width - it scrolls
+       sideways instead of reflowing into a grid, so buttons never move. */
+    .bulk-toolbar-main .bulk-toolbar-actions { display: flex; }
 }
 
 .email-row .action-select { width: 24px; height: 24px; margin-right: 0.6rem; cursor: pointer; vertical-align: middle; }

@@ -41,12 +41,13 @@ from utils.attachment_intel import (analyze_attachments, classify_attachments,
 from utils.risk import risk_band_for_score, risk_level_for_score
 from utils.mail_actions import (GmailActionClient, request_consent,
                                 execute_action, undo_action, list_audit,
+                                cancel_pending_actions,
                                 cancel_scheduled_delete, run_due_deletes,
                                 CONFIRM_TEXT)
 from models.predictor import Predictor
 from models.email_model import (db, Email, SenderReputation, OAuthStore,
                                 ScanSession, DomainReputation, AttachmentScan,
-                                MailActionAudit)
+                                MailActionAudit, ActionUndo)
 from utils.helpers import (
     calculate_urgency, learn_keywords_from_email, apply_adaptive_keyword_boost,
     build_risk_breakdown, generate_explanation_summary, get_matched_learned_keywords,
@@ -155,6 +156,25 @@ login_manager = LoginManager()
 login_manager.init_app(app)
 login_manager.login_view = 'login'
 login_manager.login_message = 'Please log in to access this page.'
+
+
+@login_manager.unauthorized_handler
+def _unauthorized():
+    """Pages redirect to login; API calls get an honest 401 JSON answer.
+
+    Without this, an expired or deleted session made /api/* and /actions/*
+    follow the redirect and return the login HTML with status 200, which the
+    front-end then parses as if it were a JSON result.
+    """
+    wants_json = (
+        request.path.startswith(('/api/', '/actions/'))
+        or request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+        or request.accept_mimetypes.best == 'application/json')
+    if wants_json:
+        return jsonify({'ok': False, 'error': 'Authentication required',
+                        'reason': 'login_required'}), 401
+    flash(login_manager.login_message, 'error')
+    return redirect(url_for('login'))
 
 oauth = init_oauth(app)
 db.init_app(app)
@@ -2112,7 +2132,15 @@ def _build_sender_queue(rows):
             continue
         group['email_ids'] = sorted(group['email_ids'])
         last = group['last_seen']
-        group['last_seen'] = last.isoformat() if hasattr(last, 'isoformat') else str(last or '')
+        if hasattr(last, 'isoformat'):
+            group['last_seen'] = format_user_tz(last, '%d-%m-%Y %I:%M %p')
+        else:
+            text = str(last or '')
+            try:
+                parsed = datetime.fromisoformat(text)
+                group['last_seen'] = format_user_tz(parsed, '%d-%m-%Y %I:%M %p')
+            except ValueError:
+                group['last_seen'] = text
         queue.append(group)
     return sorted(queue, key=lambda item: (item['threat_count'], item['count']),
                   reverse=True)
@@ -2146,9 +2174,7 @@ def analytics():
     stored_rows = Email.query.filter_by(user_email=user_email).all()
     resp = make_response(render_template(
         'analytics.html', analytics=data,
-        analytics_windows=ANALYTICS_WINDOWS,
-        sender_queue=_build_sender_queue(stored_rows),
-        action_write_access=_has_write_access(user_email)))
+        analytics_windows=ANALYTICS_WINDOWS))
     resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     return resp
 
@@ -2469,11 +2495,14 @@ def threat_console():
             # asking for a quiet period showed a different period's threats.
             data = _empty_threat_payload(window)
 
+        stored_rows = Email.query.filter_by(user_email=user_email).all()
         resp = make_response(render_template(
             'threat_console.html',
             threat_data=data,
             threat_windows=ANALYTICS_WINDOWS,
-            window_kinds=sorted(WINDOW_KINDS)))
+            window_kinds=sorted(WINDOW_KINDS),
+            sender_queue=_build_sender_queue(stored_rows),
+            action_write_access=_has_write_access(user_email)))
         resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
         return resp
     except Exception as e:
@@ -2744,6 +2773,8 @@ def results_page():
                                current_category=cat_filter, current_sort=sort_by,
                                current_scope=scope, current_view=view_filter,
                                scan_total=scan_total,
+                               action_states=_action_state_map(
+                                   user_email, _row_ids(results)),
                                scope_label=describe_scope(session.get('scan_scope')),
                                action_write_access=_has_write_access(),
                                **meta)
@@ -2845,10 +2876,14 @@ def results_fragment():
             #   * rebuilding the row in JavaScript -- it drifted at once, printing
             #     the raw category slug and an unrounded confidence.
             both = [_email_to_dict(r) for r in rows]
+            fragment_states = _action_state_map(get_user_email(),
+                                                [row['id'] for row in both])
             rows_html = render_template('_email_rows_fragment.html',
-                                        part='rows', emails=both)
+                                        part='rows', emails=both,
+                                        action_states=fragment_states)
             cards_html = render_template('_email_rows_fragment.html',
-                                         part='cards', emails=both)
+                                         part='cards', emails=both,
+                                         action_states=fragment_states)
         return jsonify({
             'rows_html': rows_html,
             'cards_html': cards_html,
@@ -2924,6 +2959,8 @@ def last_scan_page():
                                page_title='Last Scan Results', is_last_scan=True,
                                current_scope='current', current_view=view_filter,
                                scan_total=scan_total,
+                               action_states=_action_state_map(
+                                   get_user_email(), _row_ids(results)),
                                scope_label=describe_scope(session.get('scan_scope')),
                                action_write_access=_has_write_access(),
                                **meta)
@@ -3143,8 +3180,13 @@ def health_check():
 
 
 @app.route('/set-timezone', methods=['POST'])
-@login_required
 def set_timezone():
+    # The base template posts this on every page load. For anonymous
+    # visitors there is nothing to remember, and bouncing them through
+    # @login_required queued a "Please log in" flash that leaked onto the
+    # page after the next successful login. Answer quietly instead.
+    if not get_user_email():
+        return '', 204
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({'ok': False, 'reason': 'invalid_preferences'}), 400
@@ -3841,10 +3883,83 @@ def action_cancel():
     return jsonify(result), status
 
 
+@app.route('/actions/cancel_pending', methods=['POST'])
+@login_required
+def action_cancel_pending():
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    tokens = data.get('tokens')
+    if not isinstance(tokens, list):
+        return jsonify({'ok': False, 'reason': 'invalid_action'}), 400
+    return jsonify(cancel_pending_actions(tokens, get_user_email()))
+
+
 @app.route('/actions/audit', methods=['GET'])
 @login_required
 def action_audit():
     response = jsonify({'ok': True, 'rows': list_audit(get_user_email())})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+def _row_ids(rows):
+    """Email ids from ORM objects or the dict form the views also use."""
+    return [row['id'] if isinstance(row, dict) else row.id for row in rows]
+
+
+def _action_state_map(user_email, email_ids):
+    """Newest undo row per email, as plain dicts for the toolbar and rows.
+
+    active  -> undo_token present, expired False, done False
+    expired -> no token, expired True (window over, still undo-less)
+    used    -> no token, done True
+    """
+    states = {}
+    ids = [email_id for email_id in email_ids if email_id][:200]
+    if not ids:
+        return states
+    rows = (ActionUndo.query
+            .filter(ActionUndo.user_email == user_email,
+                    ActionUndo.email_id.in_(ids))
+            .order_by(ActionUndo.created_at.desc(), ActionUndo.id.desc())
+            .all())
+    now = datetime.utcnow()
+    # Was the row re-analysed after the action was taken? The scan upserts the
+    # same Email row, so a newer updated_at than the undo row means the
+    # displayed analysis no longer belongs to the scan the user actioned.
+    updated = dict(db.session.query(Email.id, Email.updated_at).filter(
+        Email.user_email == user_email, Email.id.in_(ids)).all())
+    for row in rows:
+        if row.email_id in states:
+            continue  # newest row per email wins
+        expired = bool(row.expires_at and row.expires_at <= now)
+        active = row.state == 'active' and not expired
+        email_updated = updated.get(row.email_id)
+        states[row.email_id] = {
+            'action': row.action,
+            'done': not active,
+            'expired': expired and row.state == 'active',
+            'stale_scan': bool(row.created_at and email_updated
+                               and email_updated > row.created_at),
+            'undo_token': row.token if active else None,
+            'expires_at': row.expires_at.isoformat() if row.expires_at else None,
+        }
+    return states
+
+
+@app.route('/actions/state', methods=['GET'])
+@login_required
+def action_state():
+    """Per-email action state for the results toolbar.
+
+    An email that was already actioned must offer its undo instead of the
+    same action again; an expired undo is reported without a token so the
+    toolbar can say "already done" instead of silently re-offering it.
+    """
+    ids = [part for part in (request.args.get('email_ids') or '').split(',')
+           if part]
+    response = jsonify({'ok': True,
+                        'states': _action_state_map(get_user_email(), ids)})
     response.headers['Cache-Control'] = 'no-store'
     return response
 

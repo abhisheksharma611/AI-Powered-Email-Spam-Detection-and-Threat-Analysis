@@ -921,10 +921,16 @@ function handleTextAnalysis(e) {
     .then(response => {
         clearTimeout(fetchTimeout);
         clearTimeout(backupTimer);
-        if (!response.ok) {
-            throw new Error('Network response was not ok: ' + response.status);
-        }
-        return response.json();
+        return response.json().catch(() => null).then(data => {
+            if (!response.ok) {
+                // Prefer the server's own explanation (e.g. "Text too long.
+                // Maximum 5000 characters.") over a raw status code.
+                const message = (data && (data.error || data.message))
+                    || ('Request failed (' + response.status + ')');
+                throw new Error(message);
+            }
+            return data;
+        });
     })
     .then(data => {
         clearTimeout(backupTimer);

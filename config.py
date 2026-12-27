@@ -90,6 +90,11 @@ class Config:
     SESSION_COOKIE_SECURE = os.environ.get('SESSION_COOKIE_SECURE', '').lower() in (
         '1', 'true', 'yes')
     PERMANENT_SESSION_LIFETIME = 3600
+    # Without this, every request re-saves the server-side session, and a
+    # parallel request can overwrite a newer session with its older copy --
+    # losing pending action reviews ("review_not_found") or resurrecting
+    # already-shown flash messages. Save only when the session really changed.
+    SESSION_REFRESH_EACH_REQUEST = False
     
 class DevelopmentConfig(Config):
     DEBUG = False  # Disabled to prevent Flask reloader from reloading models

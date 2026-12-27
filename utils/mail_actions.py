@@ -8,7 +8,7 @@ from googleapiclient.errors import HttpError
 from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 
-from models.email_model import ActionUndo, MailActionAudit, db
+from models.email_model import ActionUndo, Email, MailActionAudit, db
 
 logger = logging.getLogger(__name__)
 
@@ -416,6 +416,28 @@ def undo_action(token, user_email, client, now=None, session=None):
             'status': 'undone'}
 
 
+def cancel_pending_actions(tokens, user_email, now=None, session=None):
+    """Cancel consented actions that have not executed yet (the Stop button).
+
+    Only rows still in 'pending' are touched: an action that already ran keeps
+    its undo, and a token canceled here is refused by execute_action later.
+    """
+    session = session or db.session
+    reference = _naive(now) if now else datetime.utcnow()
+    cleaned = [str(token) for token in (tokens or []) if token]
+    if not cleaned:
+        return {'ok': True, 'canceled': 0}
+    canceled = MailActionAudit.query.filter(
+        MailActionAudit.user_email == user_email,
+        MailActionAudit.consent_token.in_(cleaned),
+        MailActionAudit.status == 'pending').update({
+            'status': 'canceled', 'canceled_at': reference,
+            'next_attempt_at': None,
+        }, synchronize_session=False)
+    session.commit()
+    return {'ok': True, 'canceled': canceled}
+
+
 def cancel_scheduled_delete(audit_id, user_email, now=None, session=None):
     """Cancel one scheduled purge; the message remains in Trash."""
     session = session or db.session
@@ -537,12 +559,18 @@ def list_audit(user_email, session=None):
     session = session or db.session
     rows = (MailActionAudit.query.filter_by(user_email=user_email)
             .order_by(MailActionAudit.created_at.desc()).all())
+    email_ids = [row.email_id for row in rows if row.email_id]
+    subjects = dict(
+        session.query(Email.id, Email.subject).filter(
+            Email.user_email == user_email, Email.id.in_(email_ids)).all()
+    ) if email_ids else {}
     result = []
     for row in rows:
         undo_token = available_undo_token(user_email, row.id, session=session)
         item = row.to_dict()
         item.pop('consent_token', None)
         item['audit_id'] = row.id
+        item['subject'] = subjects.get(row.email_id)
         item['undo_token'] = undo_token
         item['cancelable'] = row.action == 'delete' and row.status == 'scheduled'
         result.append(item)

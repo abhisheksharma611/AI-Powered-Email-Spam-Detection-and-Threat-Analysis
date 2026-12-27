@@ -305,7 +305,7 @@
                 <div class="card-body p-0">
                     <!-- Mobile Card Grid View (shown on mobile) -->
                     <div class="email-card-grid d-md-none">
-                        {% for email in results %}{{ email_card(email) }}{% endfor %}
+                        {% for email in results %}{{ email_card(email, action_states|default({})) }}{% endfor %}
                     </div>
                     <!-- Desktop Table View (shown on desktop) -->
                     <div class="table-responsive d-none d-md-block" id="emailTableWrap">
@@ -322,7 +322,7 @@
                                 </tr>
                             </thead>
                             <tbody id="emailResults">
-                                {% for email in results %}{{ email_row(email) }}{% endfor %}
+                                {% for email in results %}{{ email_row(email, action_states|default({})) }}{% endfor %}
                                 {# Reachable now that a zero-match filter renders
                                    instead of redirecting. Says which class is
                                    empty so it reads as an answer, not a fault. #}

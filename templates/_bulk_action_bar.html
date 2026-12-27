@@ -29,7 +29,15 @@
       {% if show_ai_summary %}
       <button type="button" class="btn btn-sm btn-outline-primary bulk-ai-summarize" data-bulk-explain {{ ai_blocked|safe }}><i class="fas fa-wand-magic-sparkles me-1" aria-hidden="true"></i>AI Summarize</button>
       {% endif %}
+      <div class="bulk-undo-actions" data-bulk-undo hidden></div>
     </div>
+  </div>
+  <div class="bulk-progress" data-bulk-progress hidden>
+    <span class="bulk-progress-text" data-bulk-progress-text role="status" aria-live="polite"></span>
+    <div class="progress bulk-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <div class="progress-bar" data-bulk-progress-fill style="width: 0%"></div>
+    </div>
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-bulk-stop hidden>Stop</button>
   </div>
   <div class="bulk-review" data-bulk-review role="status" aria-live="polite" hidden></div>
   {% if show_ai_summary %}

@@ -268,7 +268,7 @@
         return button;
     }
 
-    async function executeReview(review, confirmText, progress) {
+    async function executeReview(review, confirmText, progress, control) {
         const consent = await api.post('/actions/consent', {
             review_token: review.review_token,
             request_key: requestKey(),
@@ -286,6 +286,12 @@
         let lastReason = '';
         const outcomes = [];
         for (const token of tokens) {
+            if (control && control.shouldStop()) {
+                if (control.cancelRemaining) {
+                    await control.cancelRemaining(tokens.slice(tokens.indexOf(token)));
+                }
+                break;
+            }
             if (progress) progress(done + failed, tokens.length);
             try {
                 const result = await api.post('/actions/execute', {
@@ -398,7 +404,19 @@
             const explainStatus = bar.querySelector('[data-bulk-ai-status]');
             const explainProgress = bar.querySelector('[data-bulk-ai-progress]');
             const explainList = bar.querySelector('[data-bulk-ai-list]');
+            const undoBox = bar.querySelector('[data-bulk-undo]');
+            const progressBox = bar.querySelector('[data-bulk-progress]');
+            const progressText = bar.querySelector('[data-bulk-progress-text]');
+            const progressFill = bar.querySelector('[data-bulk-progress-fill]');
+            const stopButton = bar.querySelector('[data-bulk-stop]');
             let busy = false;
+            let actionStates = {};
+            let stateSeq = 0;
+            let applyStop = false;
+            let applyRemaining = [];
+            // Ids that just got actioned: their state is kept (and the undo
+            // stays in the row) even after they are deselected.
+            const recentActionIds = new Set();
 
             function allBoxes() {
                 return Array.from(scope.querySelectorAll(selector));
@@ -426,7 +444,11 @@
             }
 
             function totalCount() {
-                const values = allBoxes().map(function (box) { return box.value; });
+                // Actioned emails are disabled until undone - Select all must
+                // skip them or it promises rows it cannot select.
+                const values = allBoxes()
+                    .filter(function (box) { return !box.disabled; })
+                    .map(function (box) { return box.value; });
                 return section ? values.length : new Set(values).size;
             }
 
@@ -434,6 +456,19 @@
                 allBoxes().forEach(function (box) {
                     if (box !== changed && box.value === changed.value) box.checked = changed.checked;
                 });
+            }
+
+            function updateActionButtons() {
+                const count = selectedCount();
+                buttons.forEach(function (button) {
+                    button.disabled = busy || !writeAccess || count === 0;
+                    button.removeAttribute('title');
+                    button.setAttribute('aria-busy', String(busy));
+                });
+                if (explainButton) {
+                    explainButton.disabled = busy || count === 0;
+                    explainButton.setAttribute('aria-busy', String(busy));
+                }
             }
 
             function refresh() {
@@ -447,17 +482,254 @@
                         : 'Select emails for AI; mailbox actions need write access');
                 if (selectAll) {
                     selectAll.checked = total > 0 && count === total;
-                    selectAll.indeterminate = count > 0 && count < total;
+                    // No tri-state dash: it showed for any partial selection
+                    // and read as "select all is broken". Unchecked is enough.
+                    selectAll.indeterminate = false;
                     selectAll.disabled = busy || total === 0;
                 }
-                buttons.forEach(function (button) {
-                    button.disabled = busy || !writeAccess || count === 0;
-                    button.setAttribute('aria-busy', String(busy));
-                });
-                if (explainButton) {
-                    explainButton.disabled = busy || count === 0;
-                    explainButton.setAttribute('aria-busy', String(busy));
+                updateActionButtons();
+                if (undoBox) {
+                    undoBox.hidden = true;
+                    undoBox.replaceChildren();
                 }
+                queueStateSync();
+            }
+
+            // An email that was already actioned must offer its undo, not the
+            // same action again. The server reports, per selected email, the
+            // newest action's undo state; expired ones get a hint instead.
+            function applyActionStates() {
+                if (!undoBox) return;
+                markActionedRows();
+                const entries = Object.keys(actionStates).map(function (id) {
+                    return Object.assign({emailId: id}, actionStates[id]);
+                });
+                const active = entries.filter(function (entry) { return entry.undo_token; });
+                const expired = entries.filter(function (entry) { return entry.expired; });
+                const selectedDone = emailIds().some(function (id) {
+                    const entry = actionStates[id];
+                    return entry && (entry.undo_token || entry.expired);
+                });
+                if (selectedDone) {
+                    buttons.forEach(function (button) {
+                        button.disabled = true;
+                        button.title = 'Already done - use Undo';
+                    });
+                }
+                // A pending review is a snapshot of the old selection: hide it
+                // the moment the selection changes so Confirm cannot apply an
+                // action to an email the user no longer sees as selected.
+                if (review && !review.hidden && !busy && review.dataset.ids
+                        && review.dataset.ids !== emailIds().join(',')) {
+                    const pendingConfirm = review.querySelector('.bulk-review-confirm');
+                    if (pendingConfirm && !pendingConfirm.disabled) {
+                        review.hidden = true;
+                        review.replaceChildren();
+                        review.dataset.ids = '';
+                    }
+                }
+                if (!active.length && !expired.length) {
+                    undoBox.hidden = true;
+                    undoBox.replaceChildren();
+                    updateActionButtons();
+                    return;
+                }
+                undoBox.hidden = false;
+                undoBox.replaceChildren();
+                const groups = new Map();
+                active.forEach(function (entry) {
+                    if (!groups.has(entry.action)) groups.set(entry.action, []);
+                    groups.get(entry.action).push(entry);
+                });
+                groups.forEach(function (group, action) {
+                    const label = undoLabel(action, group.length);
+                    // Filled amber: an enabled undo must not look like the
+                    // disabled action buttons next to it.
+                    const undo = element('button', 'btn btn-sm btn-warning', label);
+                    undo.type = 'button';
+                    undo.setAttribute('aria-label', label);
+                    undo.addEventListener('click', async function () {
+                        undo.disabled = true;
+                        const total = group.length;
+                        let done = 0;
+                        let failed = 0;
+                        for (const entry of group) {
+                            undo.textContent = 'Undoing ' + Math.min(done + failed + 1, total)
+                                + ' of ' + total + '…';
+                            try {
+                                const result = await api.post('/actions/undo', {token: entry.undo_token});
+                                if (!result.ok || !result.data.ok) {
+                                    failed += 1;
+                                    await reconcileFailedUndo(entry);
+                                } else {
+                                    done += 1;
+                                    delete actionStates[entry.emailId];
+                                    recentActionIds.delete(entry.emailId);
+                                    clearActionedDom(entry.emailId, entry.undo_token);
+                                }
+                            } catch (error) {
+                                failed += 1;
+                                await reconcileFailedUndo(entry);
+                            }
+                        }
+                        if (failed) {
+                            undo.disabled = false;
+                            undo.textContent = failed + ' failed - retry';
+                            applyActionStates();
+                        } else {
+                            undo.remove();
+                        }
+                        if (!undoBox.querySelector('button')) undoBox.hidden = true;
+                    });
+                    undoBox.appendChild(undo);
+                });
+                if (expired.length) {
+                    undoBox.appendChild(element('span',
+                        'bulk-action-hint text-muted small align-self-center',
+                        expired.length + ' already actioned - the undo window has expired.'));
+                }
+            }
+
+            // After an action completes the row itself must show it - badge,
+            // locked checkbox - without waiting for a page refresh.
+            const ROW_BADGES = {
+                quarantine: 'In Spam',
+                block_sender: 'Sender blocked',
+                delete: 'In Trash'
+            };
+
+            function markActionedRows() {
+                Object.keys(actionStates).forEach(function (id) {
+                    const entry = actionStates[id];
+                    if (!entry || !entry.undo_token) return;
+                    recentActionIds.add(id);
+                    const label = ROW_BADGES[entry.action] || entry.action;
+                    document.querySelectorAll('.action-select').forEach(function (box) {
+                        if (box.value !== id) return;
+                        // Locked emails are excluded from the selection: the
+                        // undo in the row (and the history) is the only path
+                        // until it is reversed.
+                        box.checked = false;
+                        box.disabled = true;
+                        box.title = 'Already actioned - undo it from Recent mailbox actions first';
+                        const card = box.closest('.email-card-item');
+                        if (card && !card.querySelector('.action-state-badge')) {
+                            const holder = card.querySelector('.email-card-subject-row');
+                            if (holder) {
+                                const badge = element('span', 'badge action-state-badge', label);
+                                badge.dataset.action = entry.action;
+                                holder.appendChild(badge);
+                                if (entry.stale_scan) {
+                                    holder.appendChild(element('small', 'd-block text-muted',
+                                        'Actioned in an earlier scan - this analysis is newer.'));
+                                }
+                            }
+                        }
+                        const row = box.closest('tr.email-row');
+                        if (row && !row.querySelector('.action-state-badge')) {
+                            const holder = row.querySelector('.email-subject-cell .flex-grow-1');
+                            if (holder) {
+                                const badge = element('span', 'badge action-state-badge mt-1', label);
+                                badge.dataset.action = entry.action;
+                                holder.appendChild(badge);
+                                if (entry.stale_scan) {
+                                    holder.appendChild(element('small', 'd-block text-muted',
+                                        'Actioned in an earlier scan - this analysis is newer.'));
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+
+            // A failed undo often means another client already used the token.
+            // Re-read the server state so the row does not keep a badge and a
+            // retry button that can never succeed.
+            async function reconcileFailedUndo(entry) {
+                try {
+                    const response = await fetch(
+                        '/actions/state?email_ids=' + encodeURIComponent(entry.emailId),
+                        {headers: api.headers('GET'), credentials: 'same-origin'});
+                    const payload = await response.json();
+                    const state = (payload.states || {})[entry.emailId];
+                    if (!state || !state.undo_token) {
+                        delete actionStates[entry.emailId];
+                        recentActionIds.delete(entry.emailId);
+                        clearActionedDom(entry.emailId, entry.undo_token);
+                    }
+                } catch (error) {
+                    // keep the retry - the failure may be transient
+                }
+            }
+
+            async function queueStateSync() {
+                // Recent actioned ids stay in the lookup even after they are
+                // deselected, so their undo button stays in the row.
+                const ids = Array.from(new Set(emailIds().concat(Array.from(recentActionIds))));
+                const seq = ++stateSeq;
+                if (!ids.length) {
+                    actionStates = {};
+                    return;
+                }
+                // Hold the action buttons until the state is known, so a fast
+                // click cannot repeat an action that is already done.
+                buttons.forEach(function (button) {
+                    if (!button.disabled) button.disabled = true;
+                });
+                try {
+                    const response = await fetch(
+                        '/actions/state?email_ids=' + encodeURIComponent(ids.join(',')),
+                        {headers: api.headers('GET'), credentials: 'same-origin'});
+                    if (seq !== stateSeq) return;
+                    if (!response.ok) throw new Error('state_unavailable');
+                    const payload = await response.json();
+                    if (seq !== stateSeq) return;
+                    actionStates = payload.states || {};
+                } catch (error) {
+                    if (seq !== stateSeq) return;
+                    actionStates = {};
+                }
+                if (seq === stateSeq) applyActionStates();
+            }
+
+            // Progress strip for a running bulk apply (priority slot 1).
+            function showProgress(total) {
+                if (!progressBox) return;
+                progressBox.hidden = false;
+                progressText.textContent = 'Starting…';
+                progressFill.style.width = '0%';
+                progressBox.querySelector('.bulk-progress-bar')
+                    .setAttribute('aria-valuenow', '0');
+                if (stopButton) {
+                    stopButton.hidden = false;
+                    stopButton.disabled = false;
+                    stopButton.textContent = 'Stop';
+                }
+                if (total) progressBox.dataset.total = String(total);
+            }
+
+            function updateProgress(done, total) {
+                if (!progressBox) return;
+                progressText.textContent = 'Applying ' + Math.min(done + 1, total)
+                    + ' of ' + total + '…';
+                const pct = total ? Math.round((done / total) * 100) : 0;
+                progressFill.style.width = pct + '%';
+                progressBox.querySelector('.bulk-progress-bar')
+                    .setAttribute('aria-valuenow', String(pct));
+            }
+
+            function hideProgress() {
+                if (!progressBox) return;
+                progressBox.hidden = true;
+                if (stopButton) stopButton.hidden = true;
+            }
+
+            if (stopButton) {
+                stopButton.addEventListener('click', function () {
+                    applyStop = true;
+                    stopButton.disabled = true;
+                    stopButton.textContent = 'Stopping…';
+                });
             }
 
             async function explainSelected(trigger) {
@@ -538,6 +810,9 @@
                 setButtonBusy(trigger, true, 'Loading review…');
                 refresh();
                 review.hidden = false;
+                // What this review was built from; a later selection change
+                // invalidates the Confirm button (see applyActionStates).
+                review.dataset.ids = ids.join(',');
                 review.dataset.state = 'loading';
                 review.replaceChildren(element('p', 'mb-0', 'Loading review…'));
                 try {
@@ -555,19 +830,37 @@
                     renderBulkReview(review, snapshot, blockScope, async function (confirmText, button) {
                         setButtonBusy(button, true, 'Applying…');
                         setStatus(review, 'Applying the reviewed action…');
+                        applyStop = false;
+                        const total = (snapshot.items || []).length;
+                        showProgress(total);
                         try {
                             const summary = await executeReview(snapshot, confirmText,
-                                function (done, total) {
-                                    setStatus(review, 'Processed ' + done + ' of ' + total + '…');
-                                });
-                            setStatus(review, completionText(summary, snapshot),
-                                Boolean(summary.failed));
+                                function (done, count) {
+                                    updateProgress(done, count);
+                                    setStatus(review, 'Processed ' + done + ' of ' + count + '…');
+                                },
+                                {shouldStop: function () { return applyStop; },
+                                 cancelRemaining: async function (tokens) {
+                                     try {
+                                         await api.post('/actions/cancel_pending', {tokens: tokens});
+                                     } catch (error) {
+                                         // the audit page still shows what ran
+                                     }
+                                 }});
+                            hideProgress();
+                            const text = completionText(summary, snapshot)
+                                + (applyStop ? ' Stopped - remaining actions canceled.' : '');
+                            setStatus(review, text, Boolean(summary.failed));
                             await refreshActionHistory({open: true});
+                            // Show the undo for the just-applied action in place,
+                            // without waiting for a page reload.
+                            queueStateSync();
                             setButtonBusy(button, false);
                             button.textContent = summary.failed
                                 ? 'Reload to review again' : 'Completed';
                             button.disabled = true;
                         } catch (error) {
+                            hideProgress();
                             setStatus(review, readableError(error), true);
                             setButtonBusy(button, false);
                             button.textContent = 'Reload to review again';
@@ -586,7 +879,9 @@
 
             if (selectAll) {
                 selectAll.addEventListener('change', function () {
-                    allBoxes().forEach(function (box) { box.checked = selectAll.checked; });
+                    allBoxes().forEach(function (box) {
+                        if (!box.disabled) box.checked = selectAll.checked;
+                    });
                     refresh();
                 });
             }
@@ -693,6 +988,22 @@
         block_sender: 'Block sender', delete: 'Delete (24h)'
     };
 
+    // What the undo actually reverses, shown instead of the action itself.
+    function undoLabel(action, count) {
+        const n = Math.max(1, count || 1);
+        const plural = (one, many) => n === 1 ? one : many;
+        if (action === 'quarantine') {
+            return 'Move ' + n + ' ' + plural('email', 'emails') + ' from Spam to Inbox';
+        }
+        if (action === 'block_sender') {
+            return 'Unblock ' + n + ' ' + plural('sender', 'senders');
+        }
+        if (action === 'delete') {
+            return 'Undelete ' + n + ' ' + plural('email', 'emails');
+        }
+        return 'Undo ' + n;
+    }
+
     function actionSubjectMap() {
         const map = new Map();
         document.querySelectorAll('.action-select[data-subject]').forEach(function (box) {
@@ -704,9 +1015,54 @@
         return map;
     }
 
+    // What the undo actually reverses, spelled out on the history button.
+    const HISTORY_UNDO_LABELS = {
+        quarantine: 'Move from Spam to Inbox',
+        block_sender: 'Unblock sender',
+        delete: 'Undelete'
+    };
+
+    // Shared DOM cleanup after an undo succeeds: unbadge the email, unlock its
+    // checkbox and drop the history row - no page reload.
+    function clearActionedDom(id, token) {
+        if (id) {
+            document.querySelectorAll('.action-select').forEach(function (box) {
+                if (box.value !== id) return;
+                box.disabled = false;
+                box.removeAttribute('aria-disabled');
+                box.removeAttribute('title');
+            });
+            document.querySelectorAll('.action-state-badge').forEach(function (badge) {
+                const holder = badge.closest('.email-card-item, tr.email-row');
+                const box = holder ? holder.querySelector('input.action-select') : null;
+                if (box && box.value === id) {
+                    const note = badge.parentElement.querySelector('small.text-muted');
+                    if (note) note.remove();
+                    badge.remove();
+                }
+            });
+        }
+        document.querySelectorAll('.action-history-row').forEach(function (row) {
+            const button = row.querySelector('[data-undo-token]');
+            if (button && button.dataset.undoToken === token) row.remove();
+        });
+        const details = document.getElementById('actionHistory');
+        const count = document.getElementById('actionHistoryCount');
+        const remaining = document.querySelectorAll('.action-history-row').length;
+        if (count) {
+            count.textContent = String(remaining);
+            count.hidden = remaining === 0;
+        }
+        if (details && remaining === 0) details.hidden = true;
+    }
+
     function actionRelativeTime(value) {
         if (!value) return '';
-        const then = new Date(value);
+        // Server timestamps are naive UTC ("2026-12-19T15:17:00"); JS would
+        // parse those as local time and overstate the age by the whole
+        // timezone offset (a just-run action showed "5h ago" in IST).
+        const hasZone = /[zZ]$|[+-]\d\d:?\d\d$/.test(value);
+        const then = new Date(hasZone ? value : value + 'Z');
         if (Number.isNaN(then.getTime())) return '';
         const seconds = Math.max(0, Math.floor((Date.now() - then.getTime()) / 1000));
         if (seconds < 60) return 'just now';
@@ -747,7 +1103,7 @@
                     ACTION_LABELS[row.action] || row.action || 'Action'));
                 main.appendChild(element('span', 'action-history-meta', row.status || ''));
                 main.appendChild(element('span', 'action-history-meta',
-                    subjects.get(row.email_id) || row.email_id || row.target || ''));
+                    row.subject || subjects.get(row.email_id) || row.email_id || row.target || ''));
                 const time = actionRelativeTime(
                     row.executed_at || row.created_at || row.scheduled_for);
                 if (time) main.appendChild(element('span', 'action-history-meta', time));
@@ -755,21 +1111,29 @@
 
                 const controls = element('div', 'action-history-controls');
                 if (row.undo_token) {
-                    const undo = element('button', 'action-history-btn', 'Undo');
+                    const undoLabel = HISTORY_UNDO_LABELS[row.action] || 'Undo';
+                    const undo = element('button', 'action-history-btn', undoLabel);
                     undo.type = 'button';
+                    undo.title = 'Reverses this action now: restores the message or removes the filter.';
                     undo.dataset.undoToken = row.undo_token;
+                    undo.dataset.emailId = row.email_id || '';
                     undo.dataset.kind = 'undo';
                     undo.setAttribute('aria-label',
-                        'Undo action ' + (row.audit_id || ''));
+                        undoLabel + ' for action ' + (row.audit_id || ''));
                     controls.appendChild(undo);
                 }
                 if (row.cancelable) {
-                    const cancel = element('button', 'action-history-btn', 'Cancel');
+                    // "Cancel" read as "cancel the delete", but it only stops
+                    // the 24h purge - the message stays in Trash and Undo is
+                    // still the way to bring it back.
+                    const cancel = element('button', 'action-history-btn',
+                        'Stop purge');
                     cancel.type = 'button';
+                    cancel.title = 'Stops the permanent deletion. The message stays in Trash; use Undo to restore it.';
                     cancel.dataset.cancelAudit = row.audit_id;
                     cancel.dataset.kind = 'cancel';
                     cancel.setAttribute('aria-label',
-                        'Cancel scheduled delete ' + (row.audit_id || ''));
+                        'Stop the scheduled permanent deletion ' + (row.audit_id || ''));
                     controls.appendChild(cancel);
                 }
                 line.appendChild(controls);
@@ -790,13 +1154,13 @@
                 return;
             }
 
-            const undo = event.target.closest('[data-undo-token]');
+                const undo = event.target.closest('[data-undo-token]');
             if (undo) {
                 setButtonBusy(undo, true, 'Undoing…');
                 try {
                     const result = await api.post('/actions/undo', {token: undo.dataset.undoToken});
                     if (!result.ok || !result.data.ok) throw new Error(messageFor(result.data.reason));
-                    await refreshActionHistory({open: true});
+                    clearActionedDom(undo.dataset.emailId, undo.dataset.undoToken);
                 } catch (error) {
                     setButtonBusy(undo, false);
                     const panel = undo.closest('.action-panel');

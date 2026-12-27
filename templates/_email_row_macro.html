@@ -35,10 +35,11 @@
 </span>
 {% endmacro %}
 
-{% macro email_row(email) %}
+{% macro email_row(email, action_states={}) %}
+{% set astate = action_states.get(email.id) if action_states else None %}
                                 <tr class="email-row align-middle" data-type="{{ 'threat' if email.is_spam else 'safe' }}" data-category="{{ email.category }}" data-urgency="{{ email.urgency_score|default(0) }}" data-date="{{ email.sortable_date }}">
                             <td data-label="Subject">
-                                <input type="checkbox" class="action-select" value="{{ email.id }}" data-sender="{{ email.sender|e }}" data-subject="{{ email.subject|e }}" aria-label="Select {{ email.subject|e }}">
+                                <input type="checkbox" class="action-select" value="{{ email.id }}" data-sender="{{ email.sender|e }}" data-subject="{{ email.subject|e }}" aria-label="Select {{ email.subject|e }}"{% if astate and astate.undo_token %} disabled aria-disabled="true" title="Already actioned - undo it from Recent mailbox actions first"{% endif %}>
                                 <div class="email-subject-cell">
                                     <div class="d-flex align-items-start">
                                         <div class="category-emoji me-2 fs-5">
@@ -64,6 +65,17 @@
                                                     {{ email.subject[:30] }}{% if email.subject|length > 30 %}...{% endif %}
                                                 </strong>
                                             </a>
+                                            {% if astate and astate.undo_token and astate.action %}
+                                            <span class="badge action-state-badge mt-1" data-action="{{ astate.action }}">
+                                                {% if astate.action == 'quarantine' %}In Spam
+                                                {% elif astate.action == 'block_sender' %}Sender blocked
+                                                {% elif astate.action == 'delete' %}In Trash
+                                                {% else %}{{ astate.action }}{% endif %}
+                                            </span>
+                                            {% if astate.stale_scan %}
+                                            <small class="d-block text-muted">Actioned in an earlier scan - this analysis is newer.</small>
+                                            {% endif %}
+                                            {% endif %}
                                             {% if email.snippet %}
                                             <small class="text-active d-block mt-1 text-truncate">
                                                 {{ email.snippet[:30] }}{% if email.snippet|length > 30 %}...{% endif %}
@@ -165,10 +177,11 @@
 {# Same reasoning as email_row: the mobile card. The AJAX filter swap has to
    update the card grid too, or on a narrow viewport the cards keep showing
    the unfiltered list while the table beside them shows the filter. #}
-{% macro email_card(email) %}
+{% macro email_card(email, action_states={}) %}
+{% set astate = action_states.get(email.id) if action_states else None %}
                         <div class="email-card-item">
                         <label class="email-card-select-row">
-                            <input type="checkbox" class="action-select" value="{{ email.id }}" data-subject="{{ email.subject|e }}" aria-label="Select {{ email.subject|e }}">
+                            <input type="checkbox" class="action-select" value="{{ email.id }}" data-subject="{{ email.subject|e }}" aria-label="Select {{ email.subject|e }}"{% if astate and astate.undo_token %} disabled aria-disabled="true" title="Already actioned - undo it from Recent mailbox actions first"{% endif %}>
                             Select for bulk action
                         </label>
                         <a href="{{ url_for('view_email', email_id=email.id) }}" class="text-decoration-none">
@@ -178,6 +191,19 @@
                                 <small class="text-active label-inline">📧 Email Subject:</small>
                                 <span class="email-card-subject-text text-primary">{{ email.subject[:100] }}{% if email.subject|length > 100 %}...{% endif %}</span>
                             </div>
+                            {% if astate and astate.undo_token and astate.action %}
+                            <div class="email-card-badges">
+                                <span class="badge action-state-badge" data-action="{{ astate.action }}">
+                                    {% if astate.action == 'quarantine' %}In Spam
+                                    {% elif astate.action == 'block_sender' %}Sender blocked
+                                    {% elif astate.action == 'delete' %}In Trash
+                                    {% else %}{{ astate.action }}{% endif %}
+                                </span>
+                                {% if astate.stale_scan %}
+                                <small class="text-muted">Actioned in an earlier scan - this analysis is newer.</small>
+                                {% endif %}
+                            </div>
+                            {% endif %}
                             <!-- Row 2: Email Snippet/Preview -->
                             {% if email.snippet %}
                             <div class="email-card-snippet">

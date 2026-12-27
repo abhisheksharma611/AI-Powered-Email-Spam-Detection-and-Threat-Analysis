@@ -9,6 +9,6 @@
    Both are needed: the AJAX filter has to update both halves, or on a phone the
    cards keep the unfiltered list while the pager beside them says the filter
    changed. #}
-{% if part == 'cards' %}{% for email in emails %}{{ email_card(email) }}{% endfor %}
-{% else %}{% for email in emails %}{{ email_row(email) }}{% endfor %}
+{% if part == 'cards' %}{% for email in emails %}{{ email_card(email, action_states|default({})) }}{% endfor %}
+{% else %}{% for email in emails %}{{ email_row(email, action_states|default({})) }}{% endfor %}
 {% endif %}
